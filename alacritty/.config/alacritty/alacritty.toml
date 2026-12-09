@@ -81,10 +81,6 @@ foreground = "#000000"
 background = "#000000"
 foreground = "#ffffff"
 
-[colors.footer]
-background = "#ffffff"
-foreground = "#000000"
-
 [colors.normal]
 black = "#000000"
 red = "#ffffff"
