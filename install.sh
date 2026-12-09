@@ -96,6 +96,8 @@ PACKAGES=(
     elogind NetworkManager
     # Fonts / icons
     nerd-fonts font-awesome5 fontconfig jsoncpp
+    # Utilities for scripts / transparency
+    xorg-xsetroot jq curl
 )
 
 install_packages() {
@@ -307,6 +309,9 @@ main() {
 
     install_packages
     place_files
+    if [[ "$DRY_RUN" == false ]]; then
+        chmod +x "$HOME/.config/polybar/scripts/"* 2>/dev/null || true
+    fi
     write_xinitrc
     enable_services
 
