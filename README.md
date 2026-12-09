@@ -1,5 +1,8 @@
 # Berserk Monochrome — Void Linux i3 Setup
 
+![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)
+![Platform](https://img.shields.io/badge/platform-Void%20Linux-black?style=flat-square)
+
 A strict black/white/grey (`#000000` / `#ffffff` / `#333333`) i3 desktop for Void Linux, inspired by the monochrome aesthetic of the Berserk manga — without reproducing copyrighted panels. The wallpaper is an original ink-style illustration.
 
 ## Features
@@ -47,3 +50,7 @@ No pywal, no Arch/yay/pacman, no powerlevel10k — intentionally.
 ## Wallpaper
 
 `wallpapers/berserk.png` is an original black-and-white ink-style illustration (mountain silhouette, sword, ink splatter) generated for this repo. It is not a reproduction of any Berserk manga panel. Replace it with your own image if you want.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
