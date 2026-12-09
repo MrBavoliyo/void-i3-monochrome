@@ -43,6 +43,32 @@ Preview without changing anything:
 
 Requires a Void Linux system with Xorg. Real installation needs sudo rights for `xbps-install` and `/var/service` symlinks.
 
+## Troubleshooting
+
+### Polybar is not showing
+
+Run in a terminal:
+
+```bash
+polybar -l info main
+```
+
+This shows the exact error — usually a missing shared library (re-run the installer or `sudo xbps-install -f jsoncpp jsoncpp-devel polybar`) or a script permission issue (`chmod +x ~/.config/polybar/scripts/*`). Also check `/tmp/polybar.log`.
+
+### Keybindings are not working
+
+i3 may have fallen back to its default config. Verify yours loads:
+
+```bash
+i3 -C -c ~/.config/i3/config
+```
+
+A clean exit means the config parses.
+
+### Screen is black / i3 doesn't start
+
+Often a graphics driver issue. Install `mesa-dri` and, for older Intel laptops, `xf86-video-intel`, then try `startx` again.
+
 ## What's excluded
 
 No pywal, no Arch/yay/pacman, no powerlevel10k — intentionally.

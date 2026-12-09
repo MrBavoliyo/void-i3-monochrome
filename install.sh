@@ -89,7 +89,7 @@ PACKAGES=(
     # Documents
     zathura zathura-pdf-mupdf
     # Xorg + input + graphics
-    xorg-minimal xorg-server xinit mesa-dri xf86-input-libinput dex
+    xorg-minimal xorg-server xinit mesa-dri xorg-xsetroot dex
     # Audio
     alsa-utils pulseaudio pavucontrol alsa dbus
     # System
@@ -97,8 +97,28 @@ PACKAGES=(
     # Fonts / icons
     nerd-fonts font-awesome5 fontconfig jsoncpp
     # Utilities for scripts / transparency
-    xorg-xsetroot jq curl
+    jq curl
+    # Polybar optional module dev libraries + runtime deps
+    jsoncpp-devel libpulse-devel alsa-lib-devel libiw-devel libmpdclient-devel
+    alsa-lib libpulseaudio libmpdclient libnl3
+    # Input / power management / locking
+    xf86-input-libinput xf86-video-intel xss-lock i3lock
 )
+
+FAILED_PACKAGES=()
+
+install_one() {
+    local pkg="$1"
+    if sudo xbps-install -S -y "$pkg"; then
+        info "ok: $pkg"
+        return 0
+    fi
+    error "Failed to install package '$pkg'."
+    warn "  -> Check your internet connection, then run: sudo xbps-install -Syu"
+    warn "  -> Then retry: sudo xbps-install -S -y $pkg"
+    FAILED_PACKAGES+=("$pkg")
+    return 1
+}
 
 install_packages() {
     info "Installing packages via xbps-install ..."
@@ -108,24 +128,33 @@ install_packages() {
     fi
     if sudo xbps-install -S -y "${PACKAGES[@]}"; then
         success "All packages installed"
-        return
+    else
+        warn "Bulk install failed — falling back to per-package install"
+        for pkg in "${PACKAGES[@]}"; do
+            install_one "$pkg" || true
+        done
     fi
-    warn "Bulk install failed — falling back to per-package install"
-    local failed=()
-    for pkg in "${PACKAGES[@]}"; do
-        if sudo xbps-install -S -y "$pkg"; then
-            info "ok: $pkg"
-        else
-            error "failed: $pkg"
-            failed+=("$pkg")
-        fi
-    done
-    if [[ ${#failed[@]} -gt 0 ]]; then
-        warn "Failed packages (manual install required): ${failed[*]}"
-    fi
-    # Refresh the font cache so JetBrains Mono / Nerd Fonts resolve
+    # Force-reinstall polybar + jsoncpp to repair shared-library linking
     if ! $DRY_RUN; then
-        fc-cache -fv >/dev/null 2>&1 || true
+        info "Re-installing polybar + jsoncpp to fix shared-library linking ..."
+        if sudo xbps-install -f jsoncpp jsoncpp-devel polybar; then
+            success "polybar re-linked"
+        else
+            warn "Forced reinstall of polybar/jsoncpp failed — polybar may not launch."
+            warn "  -> Run: sudo xbps-install -f jsoncpp jsoncpp-devel polybar"
+            FAILED_PACKAGES+=("polybar (relink)")
+        fi
+        if command -v polybar >/dev/null 2>&1; then
+            polybar --version || true
+            if polybar --version 2>&1 | grep -q '+pulseaudio'; then info "polybar features: +pulseaudio"; else warn "polybar missing +pulseaudio feature — check libpulse-devel"; fi
+            if polybar --version 2>&1 | grep -q '+alsa';    then info "polybar features: +alsa";    else warn "polybar missing +alsa feature — check alsa-lib-devel"; fi
+            if polybar --version 2>&1 | grep -q '+network';  then info "polybar features: +network";  else warn "polybar missing +network feature — check libiw-devel"; fi
+            if polybar --version 2>&1 | grep -q '+mpd';      then info "polybar features: +mpd";      else warn "polybar missing +mpd feature — check libmpdclient-devel"; fi
+        else
+            warn "polybar not found in PATH after install — check PACKAGES."
+        fi
+        # Refresh the font cache so JetBrains Mono / Nerd Fonts resolve
+        fc-cache -fv >/dev/null 2>&1 || warn "fc-cache failed"
     fi
 }
 
@@ -237,9 +266,6 @@ place_files() {
             done
             success "copied $dst"
         fi
-        if [[ "$item" == "polybar" ]] && [[ -f "$dst/launch.sh" ]]; then
-            chmod +x "$dst/launch.sh" "$dst/scripts/weather-openmap.sh" 2>/dev/null || true
-        fi
     done
 }
 
@@ -317,9 +343,37 @@ main() {
 
     echo
     success "Setup complete. ${DRY_RUN:+(dry-run — nothing was changed)}"
-    if [[ "$DRY_RUN" == false ]]; then
-        info "Log out and log back in (or run 'exec i3') to start the new session."
+    if $DRY_RUN; then
+        info "Re-run without --dry-run to apply changes."
+        return
     fi
+    if [[ ${#FAILED_PACKAGES[@]} -gt 0 ]]; then
+        warn "Failed packages / steps (fix manually): ${FAILED_PACKAGES[*]}"
+    fi
+    print_first_steps
+    info "Log out and log back in (or run 'exec i3') to start the new session."
+}
+
+print_first_steps() {
+    echo
+    echo "=================================================="
+    echo "  First steps"
+    echo "=================================================="
+    echo "  Start i3:              startx"
+    echo "  Modifier key:          Super (Windows key)"
+    echo ""
+    echo "  Keybindings (as configured):"
+    echo "    Super + Return       Open terminal"
+    echo "    Super + Space        App launcher (Rofi)"
+    echo "    Super + C            Close window"
+    echo "    Super + Shift + R    Restart i3"
+    echo "    Super + Shift + E    Exit i3"
+    echo "    Super + Shift + C    Reload i3 config"
+    echo "    Super + L            Lock screen (i3lock)"
+    echo ""
+    echo "  Verify polybar:        polybar --version"
+    echo "  Polybar errors:        cat /tmp/polybar.log"
+    echo "=================================================="
 }
 
 main "$@"
