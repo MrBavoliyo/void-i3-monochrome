@@ -1,0 +1,3 @@
+.dotfiles_backup/
+*.log
+.DS_Store

@@ -1,0 +1,50 @@
+* {
+    bg:      #000000;
+    fg:      #ffffff;
+    grey:    #333333;
+    background-color: transparent;
+}
+
+window {
+    width: 640px;
+    background-color: @bg;
+    border: 1px;
+    border-color: @grey;
+    border-radius: 0px;
+    padding: 6px;
+}
+
+mainbox { children: [inputbar, listview, message]; spacing: 6px; }
+
+inputbar {
+    background-color: transparent;
+    border: 1px;
+    border-color: @grey;
+    padding: 8px 10px;
+}
+
+prompt { text-color: @fg; font: "JetBrains Mono Nerd Font 12"; }
+
+textbox { text-color: @fg; placeholder-color: #888888; font: "JetBrains Mono Nerd Font 12"; }
+
+listview {
+    background-color: transparent;
+    lines: 8;
+    columns: 1;
+    fixed-height: true;
+}
+
+element {
+    background-color: transparent;
+    text-color: @fg;
+    padding: 6px 10px;
+    border: 1px;
+    border-color: transparent;
+}
+
+element normal.normal { background-color: @bg; text-color: @fg; }
+element selected.normal { background-color: @fg; text-color: @bg; border-color: @fg; }
+element alternate.normal { background-color: @grey; text-color: @fg; }
+
+message { background-color: @grey; text-color: @fg; padding: 6px 10px; border: 1px; border-color: @grey; }
+message normal.urgent { background-color: @bg; text-color: @fg; border-color: @fg; }
