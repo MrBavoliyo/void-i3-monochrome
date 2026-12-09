@@ -95,7 +95,7 @@ PACKAGES=(
     # System
     elogind NetworkManager
     # Fonts / icons
-    font-jetbrains-mono-nerd font-firacode-nerd font-awesome
+    nerd-fonts font-awesome5 fontconfig
 )
 
 install_packages() {
@@ -120,6 +120,10 @@ install_packages() {
     done
     if [[ ${#failed[@]} -gt 0 ]]; then
         warn "Failed packages (manual install required): ${failed[*]}"
+    fi
+    # Refresh the font cache so JetBrains Mono / Nerd Fonts resolve
+    if ! $DRY_RUN; then
+        fc-cache -fv >/dev/null 2>&1 || true
     fi
 }
 
