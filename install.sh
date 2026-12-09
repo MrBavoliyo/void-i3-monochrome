@@ -204,6 +204,9 @@ place_files() {
                 || cp -r "$src" "$dst"
             success "copied $dst"
         fi
+        if [[ "$item" == "polybar" ]] && [[ -f "$dst/launch.sh" ]]; then
+            chmod +x "$dst/launch.sh" "$dst/scripts/weather-openmap.sh" 2>/dev/null || true
+        fi
     done
 }
 
