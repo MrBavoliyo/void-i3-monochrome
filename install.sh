@@ -194,18 +194,45 @@ place_files() {
             continue
         fi
 
+        # resolve the source directory holding the payload files
+        local src_inner="$src/.config/$item"
+        [[ -d "$src_inner" ]] || src_inner="$src"
+
         backup_existing "$dst"
-        mkdir -p "$(dirname "$dst")"
+        mkdir -p "$dst"
+        local f
         if [[ "$MODE" == "symlink" ]]; then
-            # link each repo subdir (e.g. .config/i3) directly
-            ln -sfn "$src/.config/$item" "$dst" 2>/dev/null \
-                || ln -sfn "$src" "$dst"
+            for f in "$src_inner"/*; do
+                [[ -f "$f" ]] || continue
+                ln -sfn "$f" "$dst/$(basename "$f")"
+            done
+            # ensure directories (e.g. polybar/scripts) are linked
+            for d in "$src_inner"/*/; do
+                [[ -d "$d" ]] || continue
+                local b
+                b="$(basename "$d")"
+                mkdir -p "$dst/$b"
+                for f in "$d"*; do
+                    [[ -f "$f" ]] || continue
+                    ln -sfn "$f" "$dst/$b/$(basename "$f")"
+                done
+            done
             success "linked $dst"
         else
-            # copy inner .config/<item> into $HOME/.config/<item>
-            mkdir -p "$(dirname "$dst")"
-            cp -r "$src/.config/$item" "$dst" 2>/dev/null \
-                || cp -r "$src" "$dst"
+            for f in "$src_inner"/*; do
+                [[ -f "$f" ]] || continue
+                cp -f "$f" "$dst/"
+            done
+            for d in "$src_inner"/*/; do
+                [[ -d "$d" ]] || continue
+                local b
+                b="$(basename "$d")"
+                mkdir -p "$dst/$b"
+                for f in "$d"*; do
+                    [[ -f "$f" ]] || continue
+                    cp -f "$f" "$dst/$b/"
+                done
+            done
             success "copied $dst"
         fi
         if [[ "$item" == "polybar" ]] && [[ -f "$dst/launch.sh" ]]; then
