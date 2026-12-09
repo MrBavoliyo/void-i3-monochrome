@@ -95,7 +95,7 @@ PACKAGES=(
     # System
     elogind NetworkManager
     # Fonts / icons
-    nerd-fonts font-awesome5 fontconfig
+    nerd-fonts font-awesome5 fontconfig jsoncpp
 )
 
 install_packages() {

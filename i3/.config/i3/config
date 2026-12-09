@@ -1,6 +1,6 @@
 # ---- Berserk Monochrome i3 config ----
 set $mod Mod4
-exec_always --no-startup-id polybar main &
+exec_always --no-startup-id polybar -c ~/.config/polybar/config.ini main &
 font pango:JetBrains Mono Nerd Font 10
 floating_modifier $mod
 
