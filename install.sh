@@ -82,10 +82,20 @@ select_mode() {
 
 # ---------------- Packages ----------------
 PACKAGES=(
-    i3 polybar rofi alacritty feh picom zathura zathura-pdf-mupdf
-    neovim git curl xorg-minimal xorg-server xinit
-    dbus elogind NetworkManager alsa-utils pulseaudio pavucontrol
-    font-jetbrains-mono-nerd font-firacode-nerd zsh
+    # Window manager / compositor / launcher
+    i3 picom polybar rofi feh
+    # Terminal / editor / tools
+    alacritty neovim git curl zsh
+    # Documents
+    zathura zathura-pdf-mupdf
+    # Xorg + input + graphics
+    xorg-minimal xorg-server xinit mesa-dri xf86-input-libinput dex
+    # Audio
+    alsa-utils pulseaudio pavucontrol alsa dbus
+    # System
+    elogind NetworkManager
+    # Fonts / icons
+    font-jetbrains-mono-nerd font-firacode-nerd font-awesome
 )
 
 install_packages() {
