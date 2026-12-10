@@ -54,11 +54,24 @@ else
     fail "i3 config failed to parse"
     i3 -C -c "$HOME/.config/i3/config" 2>&1 | head -20 || true
 fi
-if polybar -c "$HOME/.config/polybar/config.ini" --check >/dev/null 2>&1; then
-    pass "polybar config valid"
+if [ ! -f "$HOME/.config/polybar/config.ini" ]; then
+    echo "[!] Polybar config is missing."
+    FAILURES=$((FAILURES+1))
 else
-    fail "polybar config failed --check"
-    polybar -c "$HOME/.config/polybar/config.ini" --check 2>&1 | head -20 || true
+    # Check if we are in a graphical environment (X server running)
+    if [ -n "${DISPLAY:-}" ]; then
+        # We are in X11 (e.g., running from an existing i3 session)
+        timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main >/dev/null 2>&1
+        if [ $? -eq 124 ]; then
+            echo "[+] Polybar verified (running successfully)."
+        else
+            echo "[!] Polybar failed to start. Check your config for syntax errors."
+            FAILURES=$((FAILURES+1))
+        fi
+    else
+        # We are in a TTY. We cannot run Polybar here.
+        echo "[+] Polybar config exists. (Skipping runtime check: no X server detected)."
+    fi
 fi
 
 # ---- 4. Font check ----
