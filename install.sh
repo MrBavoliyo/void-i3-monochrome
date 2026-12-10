@@ -5,9 +5,23 @@
 #==========================================================
 set -euo pipefail
 
+LOG_DIR="$HOME/.local/state"
+LOG_FILE="$LOG_DIR/void-i3-install.log"
+mkdir -p "$LOG_DIR"
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+LOCK_FILE="$LOG_DIR/void-i3-install.lock"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    echo "Another installer instance is already running (lock: $LOCK_FILE)." >&2
+    exit 1
+fi
+
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+VERSION="v2.0.0"
 DRY_RUN=false
 MODE=""
+YES=false
 
 # ---------------- Colors / logging ----------------
 if [[ -t 1 ]]; then
@@ -23,17 +37,48 @@ error()   { printf '%b[ERROR]%b   %s\n'   "$C_ERR"  "$C_RESET" "$*" >&2; }
 die()     { error "$*"; exit 1; }
 dry()     { $DRY_RUN && echo "${C_DIM}[DRY-RUN]${C_RESET} $*" >&2 || true; }
 
+print_help() {
+    cat <<EOF
+Usage: $0 [OPTIONS]
+
+Void Linux - Berserk Monochrome i3 Setup installer
+
+Options:
+  --copy          Place dotfiles as copies (default)
+  --symlink       Place dotfiles as symlinks into the repo
+  --yes, -y       Non-interactive: accept defaults (copy mode)
+  --dry-run, -n   Print what would happen; change nothing
+  --version, -v   Print the script version and exit
+  --help, -h      Show this help and exit
+  --mode=MODE     Alias for --copy/--symlink (copy|symlink)
+
+Examples:
+  $0 --help
+  $0 --version
+  $0 --symlink
+  $0 --yes --dry-run
+
+Uninstaller: ./uninstall.sh
+EOF
+}
+
 # ---------------- Args ----------------
 for arg in "$@"; do
     case "$arg" in
         --dry-run|-n) DRY_RUN=true ;;
+        --copy)       MODE="copy"; YES=true ;;
+        --symlink)    MODE="symlink"; YES=true ;;
+        --yes|-y)     YES=true ;;
         --mode=*)     MODE="${arg#*=}" ;;
-        -h|--help)
-            echo "Usage: $0 [--dry-run] [--mode=copy|symlink]"
-            exit 0 ;;
+        -v|--version) echo "$VERSION"; exit 0 ;;
+        -h|--help)    print_help; exit 0 ;;
         *) die "Unknown argument: $arg (try --help)" ;;
     esac
 done
+
+if [[ -n "$MODE" && "$MODE" != "copy" && "$MODE" != "symlink" ]]; then
+    die "Invalid mode: $MODE (expected copy or symlink)"
+fi
 
 # ---------------- OS check ----------------
 check_os() {
@@ -95,7 +140,7 @@ PACKAGES=(
     # System
     elogind NetworkManager
     # Fonts / icons
-    nerd-fonts font-awesome5 fontconfig jsoncpp
+    nerd-fonts font-awesome fontconfig jsoncpp
     # Utilities for scripts / transparency
     jq curl
     # Polybar optional module dev libraries + runtime deps
@@ -320,6 +365,29 @@ enable_services() {
     done
 }
 
+# ---------------- Preflight ----------------
+preflight() {
+    info "Pre-flight checks ..."
+    # network
+    if command -v ping >/dev/null 2>&1; then
+        if ! ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
+            warn "No network reachability to 1.1.1.1 — package installs may fail"
+        else
+            success "Network reachable (1.1.1.1)"
+        fi
+    else
+        warn "ping not available — skipping network check"
+    fi
+    # disk space: need >= 2GB free
+    local free_kb
+    free_kb="$(df -k "$HOME" | awk 'NR==2 {print $4}')"
+    local free_gb=$(( free_kb / 1024 / 1024 ))
+    if [[ "$free_gb" -lt 2 ]]; then
+        die "Only ${free_gb}GB free on $HOME — need at least 2GB"
+    fi
+    success "Disk space OK (${free_gb}GB free)"
+}
+
 # ---------------- Main ----------------
 main() {
     echo "=================================================="
@@ -331,6 +399,7 @@ main() {
 
     check_os
     check_user
+    preflight
     select_mode
 
     install_packages
@@ -351,7 +420,26 @@ main() {
         warn "Failed packages / steps (fix manually): ${FAILED_PACKAGES[*]}"
     fi
     print_first_steps
+    cache_clean_prompt
     info "Log out and log back in (or run 'exec i3') to start the new session."
+}
+
+cache_clean_prompt() {
+    local choice
+    if [[ "$YES" == true ]]; then
+        info "Skipping cache clean (--yes mode)."
+        return
+    fi
+    if [[ -t 0 ]]; then
+        echo
+        read -r -p "Run 'sudo xbps-remove -O' to clean orphaned packages? [y/N] " choice || choice=""
+        case "$choice" in
+            y|Y|yes) sudo xbps-remove -O || warn "xbps-remove -O failed (non-fatal)" ;;
+            *) info "Skipped cache clean." ;;
+        esac
+    else
+        info "Non-interactive — skipping cache clean. Run 'sudo xbps-remove -O' manually."
+    fi
 }
 
 print_first_steps() {
