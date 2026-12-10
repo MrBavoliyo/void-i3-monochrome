@@ -127,27 +127,11 @@ select_mode() {
 
 # ---------------- Packages ----------------
 PACKAGES=(
-    # Window manager / compositor / launcher
-    i3 picom polybar rofi feh
-    # Terminal / editor / tools
-    alacritty neovim git curl zsh
-    # Documents
-    zathura zathura-pdf-mupdf
-    # Xorg + input + graphics
-    xorg-minimal xorg-server xinit mesa-dri xorg-xsetroot dex
-    # Audio
-    alsa-utils pulseaudio pavucontrol alsa dbus
-    # System
-    elogind NetworkManager
-    # Fonts / icons
-    nerd-fonts font-awesome fontconfig jsoncpp
-    # Utilities for scripts / transparency
-    jq curl
-    # Polybar optional module dev libraries + runtime deps
-    jsoncpp-devel libpulse-devel alsa-lib-devel libiw-devel libmpdclient-devel
-    alsa-lib libpulseaudio libmpdclient libnl3
-    # Input / power management / locking
-    xf86-input-libinput xf86-video-intel xss-lock i3lock
+    i3 polybar rofi alacritty feh picom nerd-fonts font-awesome fontconfig
+    jsoncpp jsoncpp-devel libpulse-devel alsa-lib-devel libiw-devel libmpdclient-devel
+    alsa-lib libpulseaudio libmpdclient libnl3 xorg-xsetroot jq curl
+    xf86-input-libinput xf86-video-intel xss-lock i3lock dex bat zsh
+    zathura zathura-pdf-mupdf neovim
 )
 
 FAILED_PACKAGES=()
@@ -223,14 +207,14 @@ backup_existing() {
 
 # ---------------- Placement ----------------
 # Repo layout: each top-level dir maps to $HOME/<that-dir>.
-# Special cases: zsh/.zshrc -> ~/.zshrc, wallpapers -> ~/.config/wallpapers
+# Special cases: zsh/.zshrc -> ~/.zshrc, wallpapers -> ~/wallpapers
 declare -A MAP=(
     [i3]=".config/i3"
     [polybar]=".config/polybar"
     [alacritty]=".config/alacritty"
     [rofi]=".config/rofi"
     [zsh]=".zshrc_dir"
-    [wallpapers]=".config/wallpapers"
+    [wallpapers]="wallpapers"
 )
 
 repo_items() {
@@ -259,11 +243,7 @@ place_files() {
 
         local mapped
         mapped="${MAP[$item]}"
-        if [[ "$item" == "wallpapers" ]]; then
-            dst="$HOME/.config/wallpapers"
-        else
-            dst="$HOME/${mapped}"
-        fi
+        dst="$HOME/${mapped}"
 
         if $DRY_RUN; then
             dry "place $src -> $dst (mode=$MODE)"
@@ -422,6 +402,34 @@ main() {
     print_first_steps
     cache_clean_prompt
     info "Log out and log back in (or run 'exec i3') to start the new session."
+    run_verification
+}
+
+run_verification() {
+    echo
+    info "Running post-install verification ..."
+    local rc=0
+    "$REPO_DIR/verify.sh" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+        success "All checks passed. Your system is ready."
+        return
+    fi
+    warn "[!] Installation verification failed."
+    local ans
+    if [[ "$YES" == true ]]; then
+        ans="n"
+    elif [[ -t 0 ]]; then
+        read -r -p "[!] Installation verification failed. Would you like to rollback to your previous configuration? (y/N) " ans || ans=""
+    else
+        ans=""
+    fi
+    if [[ "$ans" =~ ^[yY]([eE][sS])?$ ]]; then
+        info "Rolling back ..."
+        "$REPO_DIR/uninstall.sh" --yes || warn "Rollback uninstaller returned non-zero (non-fatal)"
+        exit 1
+    fi
+    warn "Rollback declined — continuing with failed verification state."
+    exit 1
 }
 
 cache_clean_prompt() {

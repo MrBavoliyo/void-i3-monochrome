@@ -74,7 +74,7 @@ remove_configs() {
         "$HOME/.config/polybar"
         "$HOME/.config/alacritty"
         "$HOME/.config/rofi"
-        "$HOME/.config/wallpapers"
+        "$HOME/wallpapers"
         "$HOME/.xinitrc"
         "$HOME/.zshrc"
     )

@@ -84,7 +84,7 @@ client.placeholder      #000000 #000000 #ffffff #000000   #000000
 client.background       #000000
 
 # Wallpaper via feh (berserk monochrome)
-exec_always --no-startup-id feh --bg-fill ~/.config/wallpapers/berserk.png
+exec_always --no-startup-id feh --bg-fill ~/wallpapers/berserk.png
 
 # Workspace 1 launches a terminal
 exec --no-startup-id "i3-msg 'workspace 1; exec alacritty'"
