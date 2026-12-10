@@ -18,7 +18,7 @@ if ! flock -n 9; then
 fi
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="v2.0.0"
+VERSION="v2.1.3"
 DRY_RUN=false
 MODE=""
 YES=false

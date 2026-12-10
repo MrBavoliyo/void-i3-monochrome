@@ -38,7 +38,7 @@ for arg in "$@"; do
         --yes|-y)     YES=true ;;
         --remove-packages) REMOVE_PACKAGES=true ;;
         -h|--help)    print_help; exit 0 ;;
-        -v|--version) echo "v2.0.0"; exit 0 ;;
+        -v|--version) echo "v2.1.3"; exit 0 ;;
         *) die "Unknown argument: $arg (try --help)" ;;
     esac
 done
