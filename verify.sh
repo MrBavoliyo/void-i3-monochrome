@@ -11,7 +11,7 @@ PACKAGES=(
     jsoncpp jsoncpp-devel libpulse-devel alsa-lib-devel libiw-devel libmpdclient-devel
     alsa-lib libpulseaudio libmpdclient libnl3 xorg-xsetroot jq curl
     xf86-input-libinput xf86-video-intel xss-lock i3lock dex bat zsh
-    zathura zathura-pdf-mupdf neovim
+    zathura zathura-pdf-mupdf neovim xorg-xset
 )
 
 FAILURES=0

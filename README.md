@@ -43,6 +43,16 @@ Preview without changing anything:
 
 Requires a Void Linux system with Xorg. Real installation needs sudo rights for `xbps-install` and `/var/service` symlinks.
 
+## Polybar network interface
+
+The network module defaults to `wlan0`. To find your actual Wi-Fi interface name, run:
+
+```bash
+ip link
+```
+
+Then either set the override environment variable `WLAN_IFACE` (e.g. `export WLAN_IFACE=wlp2s0`) or edit `interface = ${env:WLAN_IFACE:wlan0}` in `polybar/.config/polybar/config.ini` and restart polybar.
+
 ## Troubleshooting
 
 ### Polybar is not showing
