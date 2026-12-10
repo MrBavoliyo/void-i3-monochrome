@@ -4,7 +4,7 @@ export BROWSER=librewolf
 
 ZSH_THEME=""
 
-autoload -Uz compinit && compinit -u
+autoload -Uz compinit && compinit 2>/dev/null || autoload -Uz compinit && compinit -u
 
 # Prompt: minimal monochrome
 PROMPT='%F{white}[%F{grey}%n@%m%F{white}]%F{grey}:%F{white}%~%F{grey}$%F{white} '

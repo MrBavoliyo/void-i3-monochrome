@@ -65,6 +65,8 @@ bindsym $mod+Shift+e exec "i3-nagbar -t warning -m 'You pressed the exit shortcu
 
 hide_edge_borders both
 
+bindsym $mod+r mode "resize"
+
 mode "resize" {
     bindsym Left resize shrink width 5 px or 5 ppt
     bindsym Down resize grow height 5 px or 5 ppt
