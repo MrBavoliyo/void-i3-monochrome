@@ -9,22 +9,34 @@ A strict black / white / grey (`#000000`, `#ffffff`, `#333333`) i3 desktop for V
 
 ## Contents
 
-- [What this is](#what-this-is)
+- [Overview](#overview)
+- [Objectives and goals](#objectives-and-goals)
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [How it works](#how-it-works)
 - [Safety guarantees](#safety-guarantees)
 - [Testing](#testing)
 - [Troubleshooting](#troubleshooting)
+- [Contributing](#contributing)
 - [Modifying this project](#modifying-this-project)
 - [License](#license)
 
-## What this is
+## Overview
 
 A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 desktop: i3, Polybar, Alacritty, Rofi, feh, Picom, Dunst, zsh, Neovim and more. The installer deploys all payloads into your home directory, manages packages via `xbps`, enables only the required services, records everything in a state manifest, and can verify or uninstall cleanly.
+
+## Objectives and goals
+
+- **Safety first.** `--dry-run` is always read-only; destructive operations (uninstall, recovery) validate the state manifest strictly first; there is no fallback deletion.
+- **Transactional.** Existing user files are backed up before deployment; if anything fails, the transaction rolls back to the backup.
+- **Crash recovery.** An interrupted transaction is detected and can be recovered with `./install.sh --recover`.
+- **Precise ownership.** Only packages installed by the setup (net-new) may be removed; pre-existing packages are never touched.
+- **Reproducibility.** Every deployed file is hashed in a manifest; verification checks packages, executables, config syntax, fonts, hashes and symlink targets.
+- **User files preserved.** User-modified files are never overwritten or removed.
 
 ## Features
 
@@ -71,20 +83,38 @@ The installer will:
 ## Usage
 
 ```bash
-./install.sh --help
-./install.sh --symlink            # symlink placement instead of copy
-./install.sh --yes                # non-interactive
-./install.sh --dry-run            # show the plan; change nothing
-./install.sh --with-optional      # also install optional extras (zathura, fastfetch, ...)
-./install.sh --with-hardware      # also install hardware-specific packages (Intel/libinput)
-./install.sh --recover            # recover an interrupted transaction
-./install.sh --no-verify          # skip the post-install verification
+# Install with defaults
+./install.sh
 
-./verify.sh                       # post-install verification
-./uninstall.sh                    # interactive uninstall
-./uninstall.sh --yes              # non-interactive
-./uninstall.sh --dry-run          # read-only report
-./uninstall.sh --remove-packages  # also remove net-new packages (consent required)
+# Preview the plan without changing anything
+./install.sh --dry-run
+
+# Install using symlinks instead of copies
+./install.sh --symlink
+
+# Non-interactive (accept defaults)
+./install.sh --yes
+
+# Also install optional extras (zathura, fastfetch, ...)
+./install.sh --with-optional
+
+# Also install hardware-specific packages (Intel/libinput)
+./install.sh --with-hardware
+
+# Recover an interrupted transaction
+./install.sh --recover
+
+# Skip the post-install verification
+./install.sh --no-verify
+
+# Verify the installation
+./verify.sh
+
+# Remove the installation (interactive; add --yes for non-interactive,
+# --remove-packages to also remove net-new packages)
+./uninstall.sh
+./uninstall.sh --yes
+./uninstall.sh --remove-packages
 ```
 
 `.xinitrc` content:
@@ -94,6 +124,28 @@ exec dbus-run-session -- i3
 ```
 
 `sudo` is never used for HOME operations; the only privileged step is `xbps-install` for system packages and service-link creation.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph repo [Repository]
+        install[install.sh]
+        uninstall[uninstall.sh]
+        verify[verify.sh]
+    end
+    subgraph home [HOME]
+        backup[Backups in ~/.dotfiles_backup]
+        deploy[Deployed files: .config/*, .zshrc, .xinitrc, wallpapers]
+        state[State manifest in ~/.local/state]
+    end
+    install --> xbps[xbps-install]
+    xbps --> pkgs[Package ownership: pkg_new / pkg_preexisted]
+    backup --> deploy
+    deploy --> state
+    state --> uninstall
+    state --> verify
+```
 
 ## Repository layout
 
@@ -145,6 +197,10 @@ bash tests/run-tests.sh
 - **Verify fails** — run `./verify.sh` for the detailed check list; usually a missing package, a user-modified config (hash mismatch), or a missing executable.
 - **Rollback** — if verification fails, the installer offers rollback; you can also restore a previous backup manually from `~/.dotfiles_backup/<timestamp>/`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, code of conduct, and setup for contributors.
+
 ## Modifying this project
 
 This is a personal project. The scripts are plain Bash and are meant to be read, changed and forked. Suggested starting points:
@@ -156,4 +212,4 @@ This is a personal project. The scripts are plain Bash and are meant to be read,
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
