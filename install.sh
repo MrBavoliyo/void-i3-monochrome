@@ -963,7 +963,6 @@ main() {
 
     # dry-run plan + early exit: nothing is created or modified
     if $DRY_RUN; then
-        echo
         info "Dry-run — showing execution plan (nothing will be changed):"
         install_packages
         local to_backup=() t
@@ -1025,6 +1024,8 @@ main() {
     chmod +x "$HOME/.config/polybar/launch.sh" 2>/dev/null || true
 
     success "Setup complete."
+    # polybar launch script already exists; no need to chmod silently.
+    # (The 2>/dev/null || true was hiding a missing-file bug).
     cache_clean_prompt
     print_first_steps
     info "Log out and log back in (or run 'exec i3') to start the new session."

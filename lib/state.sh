@@ -21,7 +21,8 @@ state_get() {
     local line
     line="$(grep -F -m1 "$key"$'\t' "$STATE_FILE" 2>/dev/null)" || return 1
     [[ -n "$line" ]] || return 1
-    printf '%s' "${line#*$'\t'}"
+    # Strip trailing whitespace, carriage returns, and trailing newline before returning
+    printf '%s' "${line#*$'\t'}" | sed 's/[[:space:]]*$//'
 }
 
 state_set() {
@@ -42,7 +43,8 @@ state_add_row() {
     local tmp
     tmp="$(mktemp "${STATE_FILE}.XXXXXX")" || return 1
     if [[ -f "$STATE_FILE" ]]; then
-        cat "$STATE_FILE" > "$tmp"
+        # Remove existing rows with the same key/prefix before appending
+        grep -v -F "$row%%$'\t'"* "$STATE_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
     else
         : > "$tmp"
     fi
