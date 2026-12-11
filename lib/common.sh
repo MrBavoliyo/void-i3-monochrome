@@ -11,6 +11,7 @@ STATE_FILE="$STATE_DIR/manifest.tsv"
 LOG_FILE="$STATE_DIR/install.log"
 # shellcheck disable=SC2034
 LOCK_FILE="$STATE_DIR/install.lock"
+JOURNAL_FILE="$STATE_DIR/transaction.tsv"
 
 if [[ -t 1 ]]; then
     C_RESET='\033[0m'; C_INFO='\033[1;34m'; C_OK='\033[1;32m'

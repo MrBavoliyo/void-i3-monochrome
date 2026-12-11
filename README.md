@@ -60,6 +60,15 @@ A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 
 - `xbps-install` / `xbps-query` for package installation and queries
 - A graphical session is needed for the Polybar runtime check (skipped when `DISPLAY` is unset)
 
+The required package set provides a working Xorg baseline from a TTY:
+`xorg-minimal` (X server), `xinit` (`startx`), `xauth` (X authentication),
+`mesa-dri` (Mesa for modesetting), `xset`, `xf86-input-libinput` (input
+support) and `elogind`. Hardware-specific video drivers (e.g.
+`xf86-video-intel`) are optional (`--with-hardware`). The audio stack
+(PipeWire + WirePlumber) is opt-in via `--with-audio` and is never
+installed by default because it may conflict with an existing audio
+server.
+
 ## Installation
 
 ```bash
@@ -100,6 +109,9 @@ The installer will:
 
 # Also install hardware-specific packages (Intel/libinput)
 ./install.sh --with-hardware
+
+# Also install the audio stack (pipewire, wireplumber)
+./install.sh --with-audio
 
 # Recover an interrupted transaction
 ./install.sh --recover
@@ -157,7 +169,8 @@ lib/common.sh         logging, colors, dry-run, state-dir constants
 lib/manifest.sh       central XBPS manifest (required / optional / hardware / build)
 lib/validate.sh       strict deploy-path validation (approved HOME prefixes, symlink-target checks)
 lib/state.sh          installation-state manifest + strict schema validation
-tests/run-tests.sh    35-scenario test suite (temp HOME, mocked xbps/network/i3)
+lib/journal.sh        write-ahead transaction journal (planned/done records)
+tests/run-tests.sh    43-scenario test suite (temp HOME, mocked xbps/network/i3)
 i3/.config/i3/config  i3 config
 polybar/.config/polybar/config.ini, launch.sh
 alacritty/.config/alacritty/alacritty.toml
@@ -169,11 +182,19 @@ wallpapers/berserk.png
 ## How it works
 
 - **Transactions.** `begin_transaction` seeds the manifest with `transaction_state=in-progress` before any destructive step, so a crash leaves a detectable marker.
+- **Write-ahead journal.** Every destructive operation (backup copy, file deploy, service-link creation, package install) is first recorded in the journal (`lib/journal.sh`, `~/.local/state/void-i3-monochrome/transaction.tsv`) with status `planned`, then marked `done` after it completes. Recovery removes only targets still marked `planned`.
 - **Rollback.** SIGINT/SIGTERM traps roll back partial changes. On any failure the transaction is marked `failed` and the recorded backup is restored.
 - **Recovery.** The next run detects an `in-progress` transaction and refuses to continue until you pass `--recover` (or confirm). `--recover` removes partial deploys, restores the recorded backup, removes created service links, and deletes the manifest.
 - **Backups.** Existing files are copied (via `cp -a`) into a unique `~/.dotfiles_backup/<timestamp>/` directory. The original backup dir is preserved across upgrades; `backup_history` records all of them.
 - **Package ownership.** The installer snapshots packages that were already installed. On uninstall, only net-new packages may be removed — and only with explicit consent; pre-existing packages are never touched.
 - **Manifest.** `~/.local/state/void-i3-monochrome/manifest.tsv` holds key rows (`version`, `mode`, `repo_dir`, `version_tag`, `transaction_state`, `backup_dir`, `backup_history`, `optional_requested`, `hardware_requested`, `complete`) and list rows (`pkg_new`, `pkg_preexisted`, `service_link`, `deployed`, `deployed_link`). Every destructive operation validates it strictly first: unknown keys, bad hashes, duplicate paths, or out-of-bounds symlink targets are refused.
+
+## Backups in detail
+
+Each backed-up target is recorded in the manifest as a `backup` row
+(`backup<TAB>path`). On uninstall, the most recent backup snapshot for
+each target is restored (per-target, via `backup_history`). Files that
+the user modified after the last install are preserved, never overwritten.
 
 ## Safety guarantees
 
@@ -188,7 +209,7 @@ wallpapers/berserk.png
 bash tests/run-tests.sh
 ```
 
-35 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests.
+43 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests.
 
 ## Troubleshooting
 

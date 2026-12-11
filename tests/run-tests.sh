@@ -155,7 +155,7 @@ finish_case
 echo "== scenario 2: --version prints version"
 new_case 02
 OUT="$(run_install --version)"; check_rc "$?" 0 "version exits 0"
-[[ "$OUT" == "v2.2.1" ]] && { PASS=$((PASS+1)); echo "[PASS] version is v2.2.1"; } || { FAIL=$((FAIL+1)); echo "[FAIL] version is v2.2.1 (got '$OUT')"; FAILED_TESTS+=("version is v2.2.1"); }
+[[ "$OUT" == "v2.2.2" ]] && { PASS=$((PASS+1)); echo "[PASS] version is v2.2.2"; } || { FAIL=$((FAIL+1)); echo "[FAIL] version is v2.2.2 (got '$OUT')"; FAILED_TESTS+=("version is v2.2.2"); }
 finish_case
 
 # ---------------------------------------------------------------
@@ -475,6 +475,111 @@ N_PREX="$(grep -c $'^pkg_preexisted\t' "$STATE" 2>/dev/null || echo 0)"
 [[ "$N_PREX" -ge 1 ]] && { PASS=$((PASS+1)); echo "[PASS] pre-existing packages recorded ($N_PREX)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pre-existing recorded"; FAILED_TESTS+=("pre-existing recorded"); }
 HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes --remove-packages --dry-run >/dev/null 2>&1; rc=$?
 check_rc "$rc" 0 "dry-run package removal exits 0"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 36: exact-file symlink at ~/.zshrc is rejected"
+new_case 36
+mkdir -p "$HOME/.ssh"
+echo "secret" > "$HOME/.ssh/config"
+ln -sf "$HOME/.ssh/config" "$HOME/.zshrc"
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "install refuses to overwrite ~/.zshrc symlink"
+check_file_exists "$HOME/.ssh/config" "target untouched"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 37: duplicate singleton key rejected by validate_manifest"
+new_case 37
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+printf 'mode\tcopy\n' >> "$STATE"
+if HOME="$HOME" PATH="$PATH" bash -c "source '$REPO_DIR/lib/common.sh'; source '$REPO_DIR/lib/state.sh'; source '$REPO_DIR/lib/manifest.sh'; source '$REPO_DIR/lib/validate.sh'; validate_manifest" >/dev/null 2>&1; then
+    FAIL=$((FAIL+1)); echo "[FAIL] duplicate singleton key rejected"
+else
+    PASS=$((PASS+1)); echo "[PASS] duplicate singleton key rejected"
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 38: non-allowlisted service_link path rejected by validate_manifest"
+new_case 38
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+printf 'service_link\t/tmp/not-approved\n' >> "$STATE"
+if HOME="$HOME" PATH="$PATH" bash -c "source '$REPO_DIR/lib/common.sh'; source '$REPO_DIR/lib/state.sh'; source '$REPO_DIR/lib/manifest.sh'; source '$REPO_DIR/lib/validate.sh'; validate_manifest" >/dev/null 2>&1; then
+    FAIL=$((FAIL+1)); echo "[FAIL] non-allowlisted service_link rejected"
+else
+    PASS=$((PASS+1)); echo "[PASS] non-allowlisted service_link rejected"
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 39: uninstall --dry-run does not mutate manifest"
+new_case 39
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+BEFORE="$(md5sum "$STATE" | cut -d' ' -f1)"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --dry-run --yes >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "dry-run uninstall exits 0"
+AFTER="$(md5sum "$STATE" | cut -d' ' -f1)"
+[[ "$BEFORE" == "$AFTER" ]] && { PASS=$((PASS+1)); echo "[PASS] manifest unchanged by dry-run uninstall"; } || { FAIL=$((FAIL+1)); echo "[FAIL] manifest changed by dry-run uninstall"; FAILED_TESTS+=("dry-run manifest unchanged"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 40: required Xorg packages present in manifest"
+new_case 40
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+MISSING=0
+for p in xorg-minimal xinit xauth mesa-dri xset elogind; do
+    if ! grep -q $'^pkg_preexisted\t'"$p"$ "$STATE" 2>/dev/null && ! grep -q $'^pkg_new\t'"$p"$ "$STATE" 2>/dev/null; then
+        FAIL=$((FAIL+1)); echo "[FAIL] required Xorg package missing: $p"
+        MISSING=1
+    fi
+done
+if [[ "$MISSING" == 0 ]]; then PASS=$((PASS+1)); echo "[PASS] required Xorg packages recorded"; fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 41: --with-audio adds pipewire and wireplumber"
+new_case 41
+OUT="$(run_install --yes --with-audio --no-verify --allow-non-void 2>&1)"
+FOUND=0
+for p in pipewire wireplumber; do
+    if echo "$OUT" | grep -q "$p"; then FOUND=1; fi
+done
+[[ "$FOUND" == 1 ]] && { PASS=$((PASS+1)); echo "[PASS] audio packages included with --with-audio"; } || { FAIL=$((FAIL+1)); echo "[FAIL] audio packages not included with --with-audio"; FAILED_TESTS+=("audio packages included"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 42: backup restores nested files, symlinks and empty dirs"
+new_case 42
+mkdir -p "$HOME/.config/i3/sub" "$HOME/.config/i3/emptydir"
+echo "nested user file" > "$HOME/.config/i3/sub/file"
+echo "target content" > "$HOME/target.txt"
+ln -s "$HOME/target.txt" "$HOME/.config/i3/link"
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "uninstall exits 0 (nested backup case)"
+[[ -f "$HOME/.config/i3/sub/file" ]] && grep -q "nested user file" "$HOME/.config/i3/sub/file" && { PASS=$((PASS+1)); echo "[PASS] nested file restored"; } || { FAIL=$((FAIL+1)); echo "[FAIL] nested file restored"; FAILED_TESTS+=("nested file restored"); }
+[[ -d "$HOME/.config/i3/emptydir" ]] && { PASS=$((PASS+1)); echo "[PASS] empty dir restored"; } || { FAIL=$((FAIL+1)); echo "[FAIL] empty dir restored"; FAILED_TESTS+=("empty dir restored"); }
+[[ -L "$HOME/.config/i3/link" ]] && [[ "$(readlink "$HOME/.config/i3/link")" == "$HOME/target.txt" ]] && { PASS=$((PASS+1)); echo "[PASS] symlink restored"; } || { FAIL=$((FAIL+1)); echo "[FAIL] symlink restored"; FAILED_TESTS+=("symlink restored"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 43: polybar launch.sh single instance via flock"
+new_case 43
+mkdir -p "$TEST_BIN" "$HOME/.config/polybar" "$HOME/.cache"
+printf '#!/usr/bin/env bash\necho "polybar $$" >> "$HOME/.cache/polybar-calls"\nsleep 5\n' > "$TEST_BIN/polybar"
+chmod +x "$TEST_BIN/polybar"
+echo "" > "$HOME/.config/polybar/config.ini"
+( HOME="$HOME" PATH="$TEST_BIN:$PATH" bash "$REPO_DIR/polybar/.config/polybar/launch.sh" >/dev/null 2>&1 & )
+sleep 1
+OUT2="$(HOME="$HOME" PATH="$TEST_BIN:$PATH" bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)" || true
+N="$(wc -l < "$HOME/.cache/polybar-calls" 2>/dev/null || echo 0)"
+[[ "$N" == 1 ]] && { PASS=$((PASS+1)); echo "[PASS] only one polybar instance (flock)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] polybar instances: $N"; FAILED_TESTS+=("polybar single instance"); }
+[[ -n "$OUT2" ]] && { PASS=$((PASS+1)); echo "[PASS] second launch produced a defer message"; } || { FAIL=$((FAIL+1)); echo "[FAIL] second launch message: $OUT2"; FAILED_TESTS+=("flock defer message"); }
 finish_case
 
 # ---------------------------------------------------------------

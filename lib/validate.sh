@@ -40,11 +40,29 @@ nearest_existing_ancestor() {
     realpath -- "$a" 2>/dev/null
 }
 
+# Returns 0 if any ancestor directory between $HOME and $target is a symlink.
+has_symlink_ancestor() {
+    local target="$1"
+    local rel="${target#"$HOME"/}"
+    local cur="$HOME" rest="$rel" comp
+    [[ "$rel" == "$target" ]] && return 1
+    while [[ "$rest" == */* ]]; do
+        comp="${rest%%/*}"
+        cur="$cur/$comp"
+        if [[ -L "$cur" ]]; then
+            return 0
+        fi
+        rest="${rest#*/}"
+    done
+    return 1
+}
+
 # Returns 0 (valid) and prints the resolved absolute path on stdout,
 # or returns non-zero with an error message on stderr.
 validate_deploy_path() {
     local target="$1"
     local allow_external_symlink="${2:-}"
+    local expected_target="${3:-}"
     [[ -n "$target" ]] || { echo "empty path" >&2; return 1; }
     [[ "$target" == /* ]] || { echo "path must be absolute: $target" >&2; return 1; }
     # reject traversal components
@@ -60,10 +78,19 @@ validate_deploy_path() {
     local exact
     while IFS= read -r exact; do
         if [[ "$target" == "$exact" ]]; then
-            # check the file itself isn't a symlink pointing elsewhere
+            # Exact-file targets must not be symlinks unless the caller
+            # explicitly says the link is the expected project symlink
+            # (never follow a destination symlink and overwrite an
+            # unrelated target such as ~/.ssh/config).
             if [[ -L "$target" ]]; then
-                # exact-file branch; symlink handling is caller-specific
-                :
+                local rt
+                rt="$(readlink -- "$target" 2>/dev/null || true)"
+                if [[ -n "$expected_target" && "$rt" == "$expected_target" ]]; then
+                    printf '%s\n' "$target"
+                    return 0
+                fi
+                echo "refusing to overwrite existing symlink at exact-file target: $target (target: $rt)" >&2
+                return 1
             fi
             printf '%s\n' "$target"
             return 0
@@ -98,6 +125,12 @@ validate_deploy_path() {
             echo "proposed path escapes allowed prefix: $proposed (prefix: $prefix)" >&2
             return 1
         fi
+        # reject if any ancestor directory is a symlink (never follow
+        # a destination symlink and write through it)
+        if has_symlink_ancestor "$target"; then
+            echo "path traverses a symlinked directory: $target" >&2
+            return 1
+        fi
         # the exact-file branch above already rejected symlink-to-outside targets;
         # also reject if the target itself is a symlink resolving outside HOME
         # (unless explicitly allowed for known project-deployed symlinks)
@@ -114,6 +147,17 @@ validate_deploy_path() {
     done < <(allowed_deploy_prefixes)
 
     echo "path not in any approved deployment location: $target" >&2
+    return 1
+}
+
+# Approved runit service link names under /var/service.
+is_approved_service_link() {
+    local path="$1"
+    [[ "$path" == "/var/service/"* ]] || return 1
+    local name="${path#/var/service/}"
+    case "$name" in
+        dbus|elogind|alsa|NetworkManager) return 0 ;;
+    esac
     return 1
 }
 

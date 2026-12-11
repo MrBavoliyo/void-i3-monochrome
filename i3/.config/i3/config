@@ -1,6 +1,6 @@
 # ---- Berserk Monochrome i3 config ----
 set $mod Mod4
-exec_always --no-startup-id ~/.config/polybar/launch.sh > /tmp/polybar.log 2>&1 &
+exec_always --no-startup-id ~/.config/polybar/launch.sh &
 font pango:JetBrainsMono Nerd Font 10
 floating_modifier $mod
 

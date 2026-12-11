@@ -20,7 +20,7 @@ PACKAGES_REQUIRED=(
     picom
     fontconfig
     nerd-fonts
-    xorg-xset
+    xset
     zsh
     bat
     neovim
@@ -31,6 +31,11 @@ PACKAGES_REQUIRED=(
     dex
     xinit
     dbus
+    elogind
+    xorg-minimal
+    xauth
+    mesa-dri
+    xf86-input-libinput
 )
 
 # Optional extras — installed only with --with-optional.
@@ -43,7 +48,14 @@ PACKAGES_OPTIONAL=(
 # Hardware-specific — installed only with --with-hardware.
 PACKAGES_HARDWARE=(
     xf86-video-intel
-    xf86-input-libinput
+)
+
+# Audio stack (PipeWire + WirePlumber session manager).
+# Installed only with --with-audio; never installed by default because
+# the audio stack may conflict with an existing one.
+AUDIO_PACKAGES=(
+    pipewire
+    wireplumber
 )
 
 # Build-from-source dependencies — never installed by default.
@@ -54,6 +66,10 @@ PACKAGES_BUILD=(
     libiw-devel
     libmpdclient-devel
 )
+
+audio_packages() {
+    printf '%s\n' "${AUDIO_PACKAGES[@]}"
+}
 
 # All names a complete install (required+optional+hardware) may hold,
 # used for uninstall/removal and verification.

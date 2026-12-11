@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #==========================================================
 #  Void Linux - Berserk Monochrome i3 Setup
-#  Uninstaller (state-manifest aware) — v2.2.1
+#  Uninstaller (state-manifest aware) — v2.2.2
 #==========================================================
 set -euo pipefail
 
@@ -15,7 +15,7 @@ source "$REPO_DIR/lib/manifest.sh"
 # shellcheck source=lib/validate.sh
 source "$REPO_DIR/lib/validate.sh"
 
-VERSION="v2.2.1"
+VERSION="v2.2.2"
 YES=false
 REMOVE_PACKAGES=false
 DRY_RUN=false
@@ -89,8 +89,12 @@ process_deployed() {
         [[ -z "$path" ]] && continue
         local reason=""
         local flag=""
+        local vexpected=""
         [[ "$mode" == "symlink" ]] && flag="allow-external-symlink"
-        if ! validate_deploy_path "$path" "$flag" >/dev/null 2>&1; then
+        if [[ "$mode" == "symlink" && -n "$target" ]]; then
+            vexpected="$target"
+        fi
+        if ! validate_deploy_path "$path" "$flag" "$vexpected" >/dev/null 2>&1; then
             reason="unsafe path (rejected by validator)"
         elif [[ ! -e "$path" && ! -L "$path" ]]; then
             # already gone — nothing to do
@@ -145,54 +149,74 @@ process_deployed() {
 }
 
 # ----- Backup restore ------------------------------------------
+# Restore the most recent user-owned snapshot for each recorded backup
+# target. User-modified (kept) files are never overwritten.
 restore_backups() {
-    # restore from the canonical original backup dir only
-    local backup_dir
-    backup_dir="$(state_backup_dir 2>/dev/null || true)"
-    if [[ -z "$backup_dir" || ! -d "$backup_dir" ]]; then
-        info "No recorded backup dir — skipping restore."
+    # Collect backup targets recorded in the manifest (rows: backup<TAB>path)
+    local -a targets=()
+    while IFS= read -r p; do
+        [[ -n "$p" ]] && targets+=("$p")
+    done < <(state_list backup)
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        info "No backup targets recorded — skipping restore."
         return 0
     fi
-    if ! validate_backup_dir "$backup_dir" >/dev/null 2>&1; then
-        warn "Recorded backup dir is invalid ($backup_dir) — skipping restore."
-        return 0
+    local target rel d snap
+    local hist
+    hist="$(state_backup_history 2>/dev/null || true)"
+    local -a dirs=()
+    if [[ -n "$hist" ]]; then
+        IFS=';' read -r -a dirs <<< "$hist"
     fi
-    info "Restoring from backup: $backup_dir"
-    local f restored=0 skipped=0
-    while IFS= read -r -d '' f; do
-        local rel="${f#"$backup_dir"/}"
-        local dst="$HOME/$rel"
-        if ! validate_deploy_path "$dst" >/dev/null 2>&1; then
-            warn "backup target $dst rejected by validator — skipped"
-            skipped=$((skipped+1))
+    for target in "${targets[@]}"; do
+        # find the most recent snapshot dir that contains this target
+        snap=""
+        rel="${target#"$HOME"/}"
+        local i
+        for ((i=${#dirs[@]}-1; i>=0; i--)); do
+            d="${dirs[i]}"
+            if [[ -e "$d/$rel" || -L "$d/$rel" ]]; then
+                snap="$d/$rel"
+                break
+            fi
+        done
+        if [[ -z "$snap" ]]; then
+            warn "no backup snapshot found for $target — skipping"
             continue
         fi
-        if [[ -e "$dst" || -L "$dst" ]]; then
-            # live file exists: only restore if it is NOT user-modified (kept file)
-            if [[ -n "$(grep -F -x "$dst" <<< "$KEPT_FILES")" ]]; then
-                info "skip restore (user-modified: $rel)"
-                skipped=$((skipped+1))
-                continue
-            fi
-            if [[ -f "$dst" && ! -L "$dst" ]]; then
-                # deployed file not in KEPT_FILES should have been removed above;
-                # if it still exists it is unexpected — keep it, don't overwrite
-                warn "live file $rel still present — keeping it (not overwriting)"
-                skipped=$((skipped+1))
-                continue
-            fi
-        fi
-        if $DRY_RUN; then
-            log_dry_cmd "restore $rel -> $dst"
+        # validate the snapshot's parent dir
+        d="$(dirname -- "$snap")"
+        if ! validate_backup_dir "$d" >/dev/null 2>&1; then
+            warn "backup snapshot dir invalid: $d — skipping"
             continue
         fi
-        rm -rf "$dst"
-        mkdir -p "$(dirname -- "$dst")"
-        cp -a "$f" "$dst"
-        restored=$((restored+1))
-        success "restored $rel"
-    done < <(find "$backup_dir" -type f -print0 | sort -z)
-    info "Backup restore complete ($restored restored, $skipped skipped)"
+        # never overwrite a currently user-modified file or a file under a
+        # directory that contains user-modified files
+        local skip=false k
+        if grep -qF -x "$target" <<< "$KEPT_FILES"; then
+            skip=true
+        fi
+        if [[ "$skip" == false ]]; then
+            for k in $KEPT_FILES; do
+                [[ -n "$k" ]] || continue
+                if [[ "$k" == "$target"/* ]]; then
+                    skip=true
+                    break
+                fi
+            done
+        fi
+        if [[ "$skip" == true ]]; then
+            info "skip restore (user-modified: $target)"
+            continue
+        fi
+        if [[ -e "$target" || -L "$target" ]]; then
+            rm -rf "$target"
+        fi
+        mkdir -p "$(dirname -- "$target")"
+        cp -a "$snap" "$target"
+        success "restored $target"
+    done
+    info "Backup restore complete"
 }
 
 # ----- Service links --------------------------------------------
@@ -200,9 +224,18 @@ reverse_services() {
     local link
     while IFS= read -r link; do
         [[ -z "$link" ]] && continue
+        if $DRY_RUN; then
+            log_dry_cmd "remove service link $link (record would be dropped)"
+            continue
+        fi
         if [[ -L "$link" ]]; then
-            if $DRY_RUN; then
-                log_dry_cmd "remove service link $link"
+            # only reverse links whose current target still matches the
+            # expected service directory; never remove a repurposed link
+            local rt expected
+            rt="$(readlink -- "$link" 2>/dev/null || true)"
+            expected="/etc/sv/${link##*/}"
+            if [[ "$rt" != "$expected" ]]; then
+                warn "service link $link target is '$rt' (expected $expected) — keeping link"
                 continue
             fi
             sudo rm -f "$link" 2>/dev/null || rm -f "$link" 2>/dev/null || warn "could not remove service link: $link"

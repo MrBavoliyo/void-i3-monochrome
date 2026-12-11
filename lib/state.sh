@@ -148,61 +148,214 @@ hash_file() {
 }
 
 # ----- Strict manifest validation --------------------------
-# Returns 0 on success; prints a diagnostic on stderr and returns non-zero on failure.
+# Security boundary: every destructive consumer (uninstall, recovery,
+# verification) must call this before touching anything.
+
+is_valid_sha256() {
+    [[ "$1" =~ ^[0-9a-f]{64}$ ]]
+}
+
+is_valid_package_name() {
+    [[ "$1" =~ ^[a-z0-9][a-z0-9+.-]*$ ]]
+}
+
 validate_manifest() {
     [[ -f "$STATE_FILE" ]] || { echo "manifest not found: $STATE_FILE" >&2; return 1; }
     [[ -r "$STATE_FILE" ]] || { echo "manifest not readable: $STATE_FILE" >&2; return 1; }
 
-    local line lineno=0
-    local mode=""
-    local backup_dir=""
-    local seen_paths=""
-
-    # read keys
+    local line key
+    local -A seen=()
+    local -a rows=()
     while IFS= read -r line || [[ -n "$line" ]]; do
-        lineno=$((lineno+1))
-        [[ -z "$line" ]] && continue
-        local key
+        if [[ -z "$line" ]]; then
+            echo "blank line in manifest" >&2; return 1
+        fi
+        if [[ "$line" == *$'\r'* ]]; then
+            echo "malformed row (CR): $line" >&2; return 1
+        fi
         key="${line%%$'\t'*}"
         case "$key" in
-            version|installed_at|mode|repo_dir|version_tag|transaction_state|backup_dir|backup_history|optional_requested|hardware_requested|complete)
-                ;;
-            pkg_new|pkg_preexisted)
-                local name="${line#*$'\t'}"
-                [[ -z "$name" ]] && { echo "line $lineno: $key missing package name" >&2; return 1; }
-                ;;
-            service_link)
-                local sp="${line#*$'\t'}"
-                [[ -z "$sp" ]] && { echo "line $lineno: service_link missing path" >&2; return 1; }
-                ;;
-            deployed)
-                local path hash
-                path="$(printf '%s' "$line" | cut -f2)"
-                hash="$(printf '%s' "$line" | cut -f3)"
-                [[ -z "$path" ]] && { echo "line $lineno: deployed row missing path" >&2; return 1; }
-                [[ -n "$hash" ]] || { echo "line $lineno: deployed row missing sha256" >&2; return 1; }
-                [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "line $lineno: deployed row has bad sha256" >&2; return 1; }
-                ;;
-            deployed_link)
-                local path target hash
-                path="$(printf '%s' "$line" | cut -f2)"
-                target="$(printf '%s' "$line" | cut -f3)"
-                hash="$(printf '%s' "$line" | cut -f4)"
-                [[ -z "$path" || -z "$target" ]] && { echo "line $lineno: deployed_link row missing path/target" >&2; return 1; }
-                [[ -n "$hash" ]] || { echo "line $lineno: deployed_link row missing sha256" >&2; return 1; }
-                [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "line $lineno: deployed_link row has bad sha256" >&2; return 1; }
-                ;;
+            version|installed_at|mode|repo_dir|version_tag|transaction_state|backup_dir|backup_history|optional_requested|hardware_requested|complete|pkg_new|pkg_preexisted|service_link|deployed|deployed_link|backup) ;;
             *)
-                echo "line $lineno: unknown key '$key'" >&2; return 1 ;;
+                echo "line: unknown key '$key'" >&2; return 1 ;;
         esac
+        case "$key" in
+            version|installed_at|mode|repo_dir|version_tag|transaction_state|backup_dir|backup_history|optional_requested|hardware_requested|complete)
+                if [[ -n "${seen[$key]:-}" ]]; then
+                    echo "duplicate key: $key" >&2; return 1
+                fi
+                seen[$key]=1
+                ;;
+        esac
+        rows+=("$line")
     done < "$STATE_FILE"
 
-    # mode
-    mode="$(state_get mode 2>/dev/null || true)"
-    [[ -n "$mode" ]] || { echo "missing 'mode'" >&2; return 1; }
-    [[ "$mode" == "copy" || "$mode" == "symlink" ]] || { echo "invalid mode '$mode'" >&2; return 1; }
+    # required singleton keys
+    local req="version installed_at mode repo_dir version_tag transaction_state complete optional_requested hardware_requested"
+    local r
+    for r in $req; do
+        [[ -n "${seen[$r]:-}" ]] || { echo "missing required key: $r" >&2; return 1; }
+    done
 
-    # symlink rows must not appear in copy mode and vice versa
+    # ---- validate singleton values ----
+    local mode state complete opt hw version vtag repo_dir
+    mode="$(state_get mode 2>/dev/null || true)"
+    [[ "$mode" == "copy" || "$mode" == "symlink" ]] || { echo "invalid mode '$mode'" >&2; return 1; }
+    state="$(state_get transaction_state 2>/dev/null || true)"
+    case "$state" in
+        in-progress|complete|failed) ;;
+        *) echo "invalid transaction_state '$state'" >&2; return 1 ;;
+    esac
+    complete="$(state_get complete 2>/dev/null || true)"
+    [[ "$complete" == "yes" || "$complete" == "no" ]] || { echo "invalid complete value '$complete'" >&2; return 1; }
+    if [[ "$complete" == "yes" ]]; then
+        [[ "$state" == "complete" ]] || { echo "complete=yes requires transaction_state=complete" >&2; return 1; }
+    else
+        [[ "$state" != "complete" ]] || { echo "complete=no requires transaction_state != complete" >&2; return 1; }
+    fi
+    opt="$(state_get optional_requested 2>/dev/null || true)"
+    [[ "$opt" == "yes" || "$opt" == "no" ]] || { echo "invalid optional_requested '$opt'" >&2; return 1; }
+    hw="$(state_get hardware_requested 2>/dev/null || true)"
+    [[ "$hw" == "yes" || "$hw" == "no" ]] || { echo "invalid hardware_requested '$hw'" >&2; return 1; }
+    version="$(state_get version 2>/dev/null || true)"
+    [[ "$version" =~ ^[0-9]+$ ]] || { echo "invalid version '$version'" >&2; return 1; }
+    vtag="$(state_get version_tag 2>/dev/null || true)"
+    [[ -n "$vtag" ]] || { echo "version_tag must not be empty" >&2; return 1; }
+    repo_dir="$(state_get repo_dir 2>/dev/null || true)"
+    [[ -n "$repo_dir" && -d "$repo_dir" ]] || { echo "repo_dir missing or not a directory: $repo_dir" >&2; return 1; }
+
+    # backup_dir / backup_history
+    local bd bh rest entry
+    bd="$(state_get backup_dir 2>/dev/null || true)"
+    if [[ -n "$bd" ]]; then
+        if ! validate_backup_dir "$bd" >/dev/null 2>&1; then
+            echo "invalid backup_dir: $bd" >&2; return 1
+        fi
+    fi
+    bh="$(state_get backup_history 2>/dev/null || true)"
+    if [[ -n "$bh" ]]; then
+        rest="$bh"
+        while [[ -n "$rest" ]]; do
+            entry="${rest%%;*}"
+            if [[ -z "$entry" ]]; then
+                echo "empty entry in backup_history" >&2; return 1
+            fi
+            if ! validate_backup_dir "$entry" >/dev/null 2>&1; then
+                echo "invalid backup_history entry: $entry" >&2; return 1
+            fi
+            if [[ "$rest" == *";"* ]]; then
+                rest="${rest#*;}"
+            else
+                rest=""
+            fi
+        done
+    fi
+
+    # ---- validate row shapes ----
+    local line path target hash
+    for line in "${rows[@]}"; do
+        local -a f
+        IFS=$'\t' read -r -a f <<< "$line"
+        case "${f[0]}" in
+            version|installed_at|mode|repo_dir|version_tag|transaction_state|backup_dir|backup_history|optional_requested|hardware_requested|complete)
+                continue
+                ;;
+            pkg_new|pkg_preexisted)
+                if [[ "${#f[@]}" -ne 2 ]]; then
+                    echo "row must have 2 fields: $line" >&2; return 1
+                fi
+                if ! is_valid_package_name "${f[1]}"; then
+                    echo "invalid package name in row: $line" >&2; return 1
+                fi
+                ;;
+            service_link)
+                if [[ "${#f[@]}" -ne 2 ]]; then
+                    echo "row must have 2 fields: $line" >&2; return 1
+                fi
+                if ! is_approved_service_link "${f[1]}"; then
+                    echo "service_link not allowlisted: ${f[1]}" >&2; return 1
+                fi
+                ;;
+            deployed)
+                if [[ "${#f[@]}" -ne 3 ]]; then
+                    echo "row must have 3 fields: $line" >&2; return 1
+                fi
+                if ! is_valid_sha256 "${f[2]}"; then
+                    echo "deployed row has bad sha256: $line" >&2; return 1
+                fi
+                ;;
+            deployed_link)
+                if [[ "${#f[@]}" -ne 4 ]]; then
+                    echo "row must have 4 fields: $line" >&2; return 1
+                fi
+                if [[ -z "${f[2]}" ]]; then
+                    echo "deployed_link row missing target: $line" >&2; return 1
+                fi
+                if ! is_valid_sha256 "${f[3]}"; then
+                    echo "deployed_link row has bad sha256: $line" >&2; return 1
+                fi
+                ;;
+            backup)
+                if [[ "${#f[@]}" -ne 2 ]]; then
+                    echo "row must have 2 fields: $line" >&2; return 1
+                fi
+                ;;
+            *)
+                echo "unhandled row: $line" >&2; return 1
+                ;;
+        esac
+    done
+
+    # ---- validate paths / uniqueness for deployed*, backup rows ----
+    local -A seen_paths_set=()
+    local flag=""
+    [[ "$mode" == "symlink" ]] && flag="allow-external-symlink"
+    for line in "${rows[@]}"; do
+        case "$line" in
+            deployed_link*)
+                path="$(printf '%s' "$line" | cut -f2)"
+                local vflag="$flag"
+                local vexpected=""
+                if [[ "$line" == deployed_link*$'\t'* ]]; then
+                    local vtarget
+                    vtarget="$(printf '%s' "$line" | cut -f3)"
+                    # for exact-file targets, allow the project symlink
+                    # only if its target matches the recorded target
+                    vexpected="$vtarget"
+                fi
+                if ! validate_deploy_path "$path" "$vflag" "$vexpected" >/dev/null 2>&1; then
+                    echo "path rejected by validator: $path" >&2
+                    return 1
+                fi
+                if [[ -n "${seen_paths_set[$path]:-}" ]]; then
+                    echo "duplicate path in manifest: $path" >&2
+                    return 1
+                fi
+                seen_paths_set[$path]=1
+                ;;
+            backup$'\t'*)
+                path="${line#*$'\t'}"
+                if ! validate_deploy_path "$path" "$flag" >/dev/null 2>&1; then
+                    echo "path rejected by validator: $path" >&2
+                    return 1
+                fi
+                ;;
+            deployed*)
+                path="$(printf '%s' "$line" | cut -f2)"
+                if ! validate_deploy_path "$path" "$flag" >/dev/null 2>&1; then
+                    echo "path rejected by validator: $path" >&2
+                    return 1
+                fi
+                if [[ -n "${seen_paths_set[$path]:-}" ]]; then
+                    echo "duplicate path in manifest: $path" >&2
+                    return 1
+                fi
+                seen_paths_set[$path]=1
+                ;;
+        esac
+    done
+
+    # copy mode must not have deployed_link rows; symlink mode must not have deployed rows
     if [[ "$mode" == "copy" ]]; then
         if grep -q $'^deployed_link\t' "$STATE_FILE"; then
             echo "deployed_link rows present in copy mode manifest" >&2; return 1
@@ -211,46 +364,6 @@ validate_manifest() {
         if grep -q $'^deployed\t' "$STATE_FILE"; then
             echo "deployed rows present in symlink mode manifest" >&2; return 1
         fi
-    fi
-
-    # repo_dir
-    local repo_dir
-    repo_dir="$(state_get repo_dir 2>/dev/null || true)"
-    [[ -n "$repo_dir" ]] || { echo "missing 'repo_dir'" >&2; return 1; }
-    [[ -d "$repo_dir" ]] || { echo "repo_dir missing: $repo_dir" >&2; return 1; }
-
-    # backup_dir
-    backup_dir="$(state_get backup_dir 2>/dev/null || true)"
-    if [[ -n "$backup_dir" ]]; then
-        # validation with the path validator (sourced by caller)
-        if declare -F validate_backup_dir >/dev/null; then
-            validate_backup_dir "$backup_dir" >/dev/null 2>&1 || { echo "backup_dir invalid: $backup_dir" >&2; return 1; }
-        else
-            [[ "$backup_dir" == "$HOME"/* ]] || { echo "backup_dir outside HOME: $backup_dir" >&2; return 1; }
-            [[ -d "$backup_dir" ]] || { echo "backup_dir missing: $backup_dir" >&2; return 1; }
-        fi
-    fi
-
-    # deployed path validation
-    if declare -F validate_deploy_path >/dev/null; then
-        local seen_paths=""
-        while IFS= read -r line; do
-            [[ "$line" == deployed*$'\t'* ]] || continue
-            local key="${line%%$'\t'*}"
-            local path
-            path="$(printf '%s' "$line" | cut -f2)"
-            local flag=""
-            [[ "$key" == "deployed_link" ]] && flag="allow-external-symlink"
-            if ! validate_deploy_path "$path" "$flag" >/dev/null 2>&1; then
-                echo "deployed path rejected: $path" >&2
-                return 1
-            fi
-            if [[ -z "$seen_paths" ]]; then seen_paths="$path"
-            else
-                [[ ";$seen_paths;" == *";$path;"* ]] && { echo "duplicate deployed path: $path" >&2; return 1; }
-                seen_paths="$seen_paths;$path"
-            fi
-        done < "$STATE_FILE"
     fi
 
     return 0

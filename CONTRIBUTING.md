@@ -54,7 +54,7 @@ bash tests/run-tests.sh
 - **Language:** scripts are plain Bash; keep them portable and quote all paths.
 - **Syntax:** every shell script must pass `bash -n <script>`.
 - **Lint:** every shell script must pass `shellcheck -S warning <script>`.
-- **Tests:** the 35-scenario suite in `tests/run-tests.sh` must pass before any change is merged. Tests use a temp `HOME` and mocked commands; do not add tests that install real packages.
+- **Tests:** the 43-scenario suite in `tests/run-tests.sh` must pass before any change is merged. Tests use a temp `HOME` and mocked commands; do not add tests that install real packages.
 - **Safety:** do not weaken the safety guarantees — read-only `--dry-run`, strict manifest validation, no fallback deletion, user-modified files preserved, pre-existing packages never removed.
 - **Documentation:** update the [README](README.md) when user-visible behavior changes.
 

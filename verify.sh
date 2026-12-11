@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  Berserk Monochrome - Post-install verification (v2.2.1)
+#  Berserk Monochrome - Post-install verification (v2.2.2)
 #  Reuses the central XBPS manifest from lib/manifest.sh
 #==========================================================
 set -uo pipefail
@@ -52,11 +52,11 @@ done
 # ---- 2. Executables ----
 echo
 echo "--- Executables ---"
-for cmd in i3 i3lock startx dbus-run-session polybar rofi alacritty feh picom zsh bat neovim dunst pamixer; do
+for cmd in i3 i3lock startx dbus-run-session polybar rofi alacritty feh picom zsh bat neovim dunst pamixer xauth; do
     if command -v "$cmd" >/dev/null 2>&1; then
         pass "$cmd on PATH"
     else
-        if [[ "$cmd" == "i3" || "$cmd" == "i3lock" || "$cmd" == "startx" || "$cmd" == "dbus-run-session" ]]; then
+        if [[ "$cmd" == "i3" || "$cmd" == "i3lock" || "$cmd" == "startx" || "$cmd" == "dbus-run-session" || "$cmd" == "xauth" ]]; then
             fail "missing executable: $cmd"
         else
             skip "$cmd" "not on PATH"
@@ -130,14 +130,27 @@ if [[ -f "$HOME/.xinitrc" ]]; then
     fi
 fi
 
+# ---- 4b. X server check ----
+echo
+echo "--- X server check ---"
+if xbps-query -p pkgver xorg-minimal >/dev/null 2>&1 || command -v X >/dev/null 2>&1 || command -v Xorg >/dev/null 2>&1; then
+    pass "Xorg server available (xorg-minimal installed or X on PATH)"
+else
+    fail "Xorg server not installed (required: xorg-minimal or xorg-server)"
+fi
+
 # ---- 5. Polybar runtime (only when X is present) ----
 if [[ ! -f "$HOME/.config/polybar/config.ini" ]]; then
     fail "polybar config missing"
 elif [[ -n "${DISPLAY:-}" ]]; then
-    timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main >/dev/null 2>&1
+    poly_out="$(timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main 2>&1)"
     rc=$?
-    if [[ "$rc" -eq 124 || "$rc" -eq 0 ]]; then
-        pass "polybar config loads"
+    if [[ "$rc" -eq 0 || "$rc" -eq 124 ]]; then
+        if echo "$poly_out" | grep -qiE 'error|failed|bad config'; then
+            fail "polybar config failed (exit $rc, output mentions error)"
+        else
+            pass "polybar config loads"
+        fi
     else
         fail "polybar failed to start (exit $rc)"
     fi
@@ -181,7 +194,6 @@ if [[ -f "$STATE_FILE" ]]; then
     bad=0
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        path target hash
         path="$(printf '%s' "$line" | cut -f1)"
         target="$(printf '%s' "$line" | cut -f2)"
         hash="$(printf '%s' "$line" | cut -f3)"
@@ -233,10 +245,14 @@ echo
 echo "--- Services ---"
 if [[ -d /var/service ]]; then
     for svc in dbus elogind alsa; do
-        if [[ -L "/var/service/$svc" ]]; then
-            pass "$svc enabled"
+        if [[ -d "/etc/sv/$svc" ]]; then
+            if [[ -L "/var/service/$svc" ]]; then
+                pass "$svc enabled"
+            else
+                fail "$svc NOT enabled (link missing from /var/service)"
+            fi
         else
-            fail "$svc NOT enabled (link missing from /var/service)"
+            skip "$svc" "service definition absent (not required)"
         fi
     done
 else

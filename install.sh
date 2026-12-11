@@ -14,12 +14,15 @@ source "$REPO_DIR/lib/state.sh"
 source "$REPO_DIR/lib/manifest.sh"
 # shellcheck source=lib/validate.sh
 source "$REPO_DIR/lib/validate.sh"
+# shellcheck source=lib/journal.sh
+source "$REPO_DIR/lib/journal.sh"
 
-VERSION="v2.2.1"
+VERSION="v2.2.2"
 MODE=""
 YES=false
 WITH_OPTIONAL=false
 WITH_HARDWARE=false
+WITH_AUDIO=false
 NO_VERIFY=false
 ALLOW_NON_VOID=false
 RECOVER=false
@@ -30,6 +33,8 @@ DEPLOYED_LINK_TARGETS=()
 BACKED_UP_PATHS=()          # relative paths backed up this run
 CREATED_SERVICE_LINKS=()    # links created this run
 BACKUP_DIR=""
+PREV_NEW_PACKAGES=()          # packages owned as net-new in the previous complete install
+PREV_PREEXISTING_PACKAGES=() # packages owned as pre-existing in the previous complete install
 
 # ---------- Logging ----------
 do_log() {
@@ -51,6 +56,7 @@ Options:
   --dry-run, -n       Print what would happen; change nothing
   --with-optional     Also install optional extras (zathura, fastfetch, ...)
   --with-hardware     Also install hardware-specific packages (Intel/libinput)
+  --with-audio        Also install the audio stack (pipewire, wireplumber)
   --no-verify         Skip the post-install verification step
   --recover           Recover an interrupted transaction before installing
   --version, -v       Print the script version and exit
@@ -75,6 +81,7 @@ for arg in "$@"; do
         --yes|-y)     YES=true ;;
         --with-optional) WITH_OPTIONAL=true ;;
         --with-hardware) WITH_HARDWARE=true ;;
+        --with-audio) WITH_AUDIO=true ;;
         --no-verify)  NO_VERIFY=true ;;
         --recover)    RECOVER=true ;;
         --allow-non-void) ALLOW_NON_VOID=true ;;
@@ -135,8 +142,39 @@ select_mode() {
     info "Placement mode: $MODE"
 }
 
+check_required_commands() {
+    local cmd
+    for cmd in xbps-install xbps-query flock sha256sum realpath find sort awk sed; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            die "required command missing: $cmd"
+        fi
+    done
+    success "required commands present (xbps-install, xbps-query, flock, sha256sum, realpath, find, sort, awk, sed)"
+}
+
+check_privilege_escalation() {
+    if command -v sudo >/dev/null 2>&1; then
+        success "sudo available for xbps-install and service-link operations"
+    else
+        warn "sudo not found — xbps-install and /var/service link operations will fail"
+    fi
+}
+
+check_runit_dirs() {
+    if [[ -d /etc/sv ]]; then
+        success "/etc/sv present (runit service definitions)"
+    elif [[ -d /var/service ]]; then
+        success "/var/service present (runit service links)"
+    else
+        warn "Neither /etc/sv nor /var/service found — service enablement will be skipped"
+    fi
+}
+
 preflight_checks() {
     info "Pre-flight checks ..."
+    check_required_commands
+    check_privilege_escalation
+    check_runit_dirs
     if command -v ping >/dev/null 2>&1; then
         if ! ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
             warn "No network reachability to 1.1.1.1 — package installs may fail"
@@ -144,13 +182,21 @@ preflight_checks() {
             success "Network reachable (1.1.1.1)"
         fi
     fi
+    # disk space: root filesystem (XBPS) and HOME (backups/deployments)
+    local root_free_kb root_gb
+    root_free_kb="$(df -k / | awk 'NR==2 {print $4}')"
+    root_gb=$((root_free_kb / 1024 / 1024))
+    if [[ "$root_gb" -lt 5 ]]; then
+        die "Only ${root_gb}GB free on / — need at least 5GB for packages and cache"
+    fi
+    success "Disk space OK on / (${root_gb}GB free)"
     local free_kb free_gb
     free_kb="$(df -k "$HOME" | awk 'NR==2 {print $4}')"
     free_gb=$((free_kb / 1024 / 1024))
     if [[ "$free_gb" -lt 2 ]]; then
-        die "Only ${free_gb}GB free on $HOME — need at least 2GB"
+        die "Only ${free_gb}GB free on $HOME — need at least 2GB for backups and deployments"
     fi
-    success "Disk space OK (${free_gb}GB free)"
+    success "Disk space OK on $HOME (${free_gb}GB free)"
 }
 
 acquire_lock() {
@@ -204,6 +250,10 @@ detect_incomplete_transaction() {
 
 recover_interrupted_transaction() {
     info "Recovering interrupted transaction ..."
+    if ! journal_validate; then
+        echo "Transaction journal is invalid — refusing recovery." >&2
+        return 1
+    fi
     local backup_dir
     backup_dir="$(state_get backup_dir 2>/dev/null || true)"
     # remove files recorded as deployed in the incomplete transaction
@@ -217,6 +267,15 @@ recover_interrupted_transaction() {
             info "removed partial deployment: $path"
         fi
     done < "$STATE_FILE"
+    # remove any targets whose operation was planned but never completed
+    local jt
+    while IFS= read -r jt; do
+        [[ -z "$jt" ]] && continue
+        if [[ -e "$jt" || -L "$jt" ]]; then
+            rm -rf "$jt"
+            info "removed partial deployment (journal): $jt"
+        fi
+    done < <(journal_planned_targets)
     # restore original backups (only when a backup dir was recorded)
     local restored=0
     local have_backup=false
@@ -224,15 +283,39 @@ recover_interrupted_transaction() {
     if [[ "$have_backup" == false ]]; then
         warn "Interrupted transaction has no recorded backup — partial deploys removed only."
     fi
-    while [[ "$have_backup" == true ]] && IFS= read -r -d '' f; do
-        local rel="${f#"$backup_dir"/}"
-        local dst="$HOME/$rel"
-        mkdir -p "$(dirname -- "$dst")"
-        rm -rf "$dst"
-        cp -a "$f" "$dst"
-        restored=$((restored+1))
-        info "restored: $rel"
-    done < <(find "$backup_dir" -type f -print0 -maxdepth 10 2>/dev/null)
+    if [[ "$have_backup" == true ]]; then
+        # restore each recorded backup target from the most recent snapshot
+        local -a targets=()
+        while IFS= read -r p; do
+            [[ -n "$p" ]] && targets+=("$p")
+        done < <(state_list backup)
+        local target rel d snap i
+        local hist
+        hist="$(state_backup_history 2>/dev/null || true)"
+        local -a dirs=()
+        if [[ -n "$hist" ]]; then
+            IFS=';' read -r -a dirs <<< "$hist"
+        fi
+        for target in "${targets[@]}"; do
+            snap=""
+            rel="${target#"$HOME"/}"
+            for ((i=${#dirs[@]}-1; i>=0; i--)); do
+                d="${dirs[i]}"
+                if [[ -e "$d/$rel" || -L "$d/$rel" ]]; then
+                    snap="$d/$rel"
+                    break
+                fi
+            done
+            if [[ -z "$snap" ]]; then
+                warn "no backup snapshot found for $target"
+                continue
+            fi
+            rm -rf "$target"
+            cp -a "$snap" "$target"
+            restored=$((restored+1))
+            info "restored: $target"
+        done
+    fi
     # remove service links recorded as created
     local link
     while IFS= read -r link; do
@@ -255,6 +338,9 @@ package_list() {
     fi
     if $WITH_HARDWARE; then
         while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(packages_for hardware)"
+    fi
+    if $WITH_AUDIO; then
+        while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(audio_packages)"
     fi
     printf '%s\n' "${list[@]}"
 }
@@ -287,12 +373,17 @@ install_packages() {
     fi
     local FAILED=()
     if sudo xbps-install -S -y "${packages[@]}"; then
+        for pkg in "${packages[@]}"; do
+            journal_add package "$pkg" "done";
+        done
         success "All packages installed"
         return 0
     fi
     warn "Bulk install failed — falling back to per-package install"
     for pkg in "${packages[@]}"; do
+        journal_add package "$pkg" planned
         if sudo xbps-install -S -y "$pkg"; then
+            journal_add package "$pkg" "done";
             info "ok: $pkg"
         else
             error "Failed to install '$pkg'"
@@ -358,9 +449,15 @@ backup_existing() {
     for t in "${targets[@]}"; do
         rel="${t#"$HOME"/}"
         mkdir -p "$BACKUP_DIR/$(dirname -- "$rel")"
+        journal_add backup "$t" planned
         cp -a "$t" "$BACKUP_DIR/$rel"
+        journal_add backup "$t" "done";
         BACKED_UP_PATHS+=("$rel")
         success "Backed up $rel -> $BACKUP_DIR/$rel"
+        # record the backup target so the uninstaller can restore it
+        if ! grep -qF $'^backup\t'"$t" "$STATE_FILE" 2>/dev/null; then
+            state_add_row "backup"$'\t'"$t"
+        fi
     done
 }
 
@@ -406,7 +503,9 @@ deploy_copy_tree() {
             return 1
         fi
         mkdir -p "$out_dir"
+        journal_add deploy "$out" planned
         cp -a "$f" "$out"
+        journal_add deploy "$out" "done";
         DEPLOYED_PATHS+=("$out")
         DEPLOYED_LINK_TARGETS+=("")
     done < <(find "$src" \( -type f -o -type l \) -print0 | sort -z)
@@ -446,12 +545,14 @@ deploy_symlink_tree() {
             return 1
         fi
         mkdir -p "$out_dir"
+        journal_add deploy "$out" planned
         if [[ -L "$f" ]]; then
             # preserve source symlink structure: link the repo-local symlink
             ln -sfn "$f" "$out"
         else
             ln -sfn "$f" "$out"
         fi
+        journal_add deploy "$out" "done";
         DEPLOYED_PATHS+=("$out")
         DEPLOYED_LINK_TARGETS+=("$f")
     done < <(find "$src" \( -type f -o -type l \) -print0 | sort -z)
@@ -475,10 +576,23 @@ deploy_zsh() {
     local zsh_src="$REPO_DIR/zsh/.zshrc"
     local zsh_dst="$HOME/.zshrc"
     [[ -f "$zsh_src" ]] || { warn "zsh payload missing: $zsh_src"; return 0; }
-    if ! validate_deploy_path "$zsh_dst" >/dev/null 2>&1; then
+    # Never follow a pre-existing symlink at an exact-file target.
+    if [[ -L "$zsh_dst" ]]; then
+        local rt
+        rt="$(readlink -- "$zsh_dst" 2>/dev/null || true)"
+        if [[ "$rt" == "$zsh_src" ]]; then
+            # already deployed as a symlink to the repo payload (idempotent)
+            info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
+            return 0
+        fi
+        error "refusing to overwrite existing symlink at $zsh_dst (target: $rt)"
+        return 1
+    fi
+    if ! validate_deploy_path "$zsh_dst" "" "$zsh_src" >/dev/null 2>&1; then
         error "zsh target rejected by validation: $zsh_dst"
         return 1
     fi
+    journal_add deploy "$zsh_dst" planned
     if [[ "$MODE" == "symlink" ]]; then
         ln -sfn "$zsh_src" "$zsh_dst"
         DEPLOYED_LINK_TARGETS+=("$zsh_src")
@@ -486,6 +600,7 @@ deploy_zsh() {
         cp -a "$zsh_src" "$zsh_dst"
         DEPLOYED_LINK_TARGETS+=("")
     fi
+    journal_add deploy "$zsh_dst" "done";
     DEPLOYED_PATHS+=("$zsh_dst")
     success "deployed $zsh_dst"
 }
@@ -493,6 +608,11 @@ deploy_zsh() {
 write_xinitrc() {
     $DRY_RUN && { log_dry "write ~/.xinitrc"; return 0; }
     local target="$HOME/.xinitrc"
+    # Never follow a pre-existing symlink at the exact-file target.
+    if [[ -L "$target" ]]; then
+        error "refusing to overwrite existing symlink at $target"
+        return 1
+    fi
     if ! validate_deploy_path "$target" >/dev/null 2>&1; then
         error ".xinitrc rejected by validation: $target"
         return 1
@@ -505,8 +625,10 @@ export XDG_SESSION_TYPE=x11
 
 # Start a private D-Bus session for the X session.
 exec dbus-run-session -- i3'
+    journal_add deploy "$target" planned
     printf '%s\n' "$content" > "$target"
     chmod 755 "$target"
+    journal_add deploy "$target" "done";
     DEPLOYED_PATHS+=("$target")
     DEPLOYED_LINK_TARGETS+=("")
     success "wrote ~/.xinitrc (exec dbus-run-session -- i3)"
@@ -554,7 +676,9 @@ enable_services() {
             info "$svc already enabled (pre-existing) — preserved"
             continue
         fi
+        journal_add service_link "$dst" planned
         if sudo ln -s "$src" "$dst"; then
+            journal_add service_link "$dst" "done";
             CREATED_SERVICE_LINKS+=("$dst")
             info "enabled $svc"
         else
@@ -575,7 +699,9 @@ enable_services() {
             if $DRY_RUN; then
                 log_dry "enable NetworkManager"
             else
+                journal_add service_link "/var/service/NetworkManager" planned
                 if sudo ln -s "$nm_src" /var/service/NetworkManager; then
+                    journal_add service_link "/var/service/NetworkManager" "done"
                     CREATED_SERVICE_LINKS+=("/var/service/NetworkManager")
                     info "enabled NetworkManager"
                 else
@@ -693,13 +819,23 @@ print_first_steps() {
 # ---------- State persistence ----------
 begin_transaction() {
     ensure_state_dir
+    journal_init
     # Preserve prior backup ownership across the wipe (upgrades).
     if [[ -f "$STATE_FILE" ]] && [[ "$(state_transaction_state 2>/dev/null || true)" == "complete" ]]; then
         PREV_BACKUP_DIR="$(state_backup_dir 2>/dev/null || true)"
         PREV_BACKUP_HISTORY="$(state_backup_history 2>/dev/null || true)"
+        # capture previous package ownership so it survives upgrades
+        while IFS= read -r line; do
+            case "$line" in
+                pkg_new$'	'*) PREV_NEW_PACKAGES+=("${line#*$'	'}") ;;
+                pkg_preexisted$'	'*) PREV_PREEXISTING_PACKAGES+=("${line#*$'	'}") ;;
+            esac
+        done < "$STATE_FILE"
     else
         PREV_BACKUP_DIR=""
         PREV_BACKUP_HISTORY=""
+        PREV_NEW_PACKAGES=()
+        PREV_PREEXISTING_PACKAGES=()
     fi
     rm -f "$STATE_FILE"
     state_set version 2
@@ -737,18 +873,29 @@ write_state() {
     [[ -n "$backup_dir" ]] && state_set backup_dir "$backup_dir"
     [[ -n "$history" ]] && state_set backup_history "$history"
 
-    # package ownership
-    local pkg
-    for pkg in "${PREEXISTING_PACKAGES[@]}"; do
-        state_add_row "pkg_preexisted"$'\t'"$pkg"
+    # package ownership: preserve the classification across upgrades.
+    # A package originally installed by this project stays pkg_new even
+    # if it is already installed during a later upgrade; packages that
+    # pre-existed stay pkg_preexisted; packages no longer installed and
+    # not owned drop out (e.g. removed manually).
+    local -a all_pkgs
+    mapfile -t all_pkgs < <(package_list | sort -u)
+    local pkg p in_prev_new in_prev_pre in_pre_now
+    for pkg in "${all_pkgs[@]}"; do
+        in_prev_new=false
+        for p in "${PREV_NEW_PACKAGES[@]}"; do [[ "$p" == "$pkg" ]] && { in_prev_new=true; break; }; done
+        in_prev_pre=false
+        for p in "${PREV_PREEXISTING_PACKAGES[@]}"; do [[ "$p" == "$pkg" ]] && { in_prev_pre=true; break; }; done
+        in_pre_now=false
+        for p in "${PREEXISTING_PACKAGES[@]}"; do [[ "$p" == "$pkg" ]] && { in_pre_now=true; break; }; done
+        if [[ "$in_prev_new" == true ]]; then
+            state_add_row "pkg_new"$'\t'"$pkg"
+        elif [[ "$in_prev_pre" == true || "$in_pre_now" == true ]]; then
+            state_add_row "pkg_preexisted"$'\t'"$pkg"
+        else
+            state_add_row "pkg_new"$'\t'"$pkg"
+        fi
     done
-    while IFS= read -r pkg; do
-        [[ -z "$pkg" ]] && continue
-        local is_pre=false
-        for p in "${PREEXISTING_PACKAGES[@]}"; do [[ "$p" == "$pkg" ]] && { is_pre=true; break; }; done
-        [[ "$is_pre" == true ]] && continue
-        state_add_row "pkg_new"$'\t'"$pkg"
-    done <<< "$(package_list)"
 
     # services created this run
     for link in "${CREATED_SERVICE_LINKS[@]}"; do

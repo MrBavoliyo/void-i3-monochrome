@@ -1,32 +1,68 @@
 #!/usr/bin/env bash
 # Launch Polybar (Berserk Monochrome)
-# Single-instance guarded: only ever runs one instance per config via a PID file.
+# Single-instance guarded: an exclusive flock is held for the lifetime
+# of the Polybar process, and a PID file records the running instance.
 set -u
 
 CONFIG="$HOME/.config/polybar/config.ini"
+LOCK_FILE="$HOME/.cache/polybar.lock"
 PID_FILE="$HOME/.cache/polybar-main.pid"
-LOG_FILE="/tmp/polybar.log"
+LOG_FILE="$HOME/.cache/polybar.log"
 
 export PATH="$HOME/.local/bin:$PATH"
-mkdir -p "$(dirname "$PID_FILE")"
+mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$PID_FILE")"
 
-# If a recorded process is still alive, do nothing.
+# pid_is_polybar <pid>: verify the process identity is polybar.
+pid_is_polybar() {
+    local pid="$1"
+    if [[ -r "/proc/$pid/comm" ]]; then
+        grep -q polybar "/proc/$pid/comm" 2>/dev/null && return 0
+    fi
+    local comm
+    comm="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    [[ "$comm" == *polybar* ]]
+}
+
+# Check for an existing live instance via the PID file.
 if [[ -f "$PID_FILE" ]]; then
     recorded="$(cat "$PID_FILE" 2>/dev/null || true)"
     if [[ -n "$recorded" ]] && kill -0 "$recorded" 2>/dev/null; then
-        echo "polybar already running (pid $recorded) — not starting another instance" >&2
-        exit 0
+        if pid_is_polybar "$recorded"; then
+            echo "polybar already running (pid $recorded) — not starting another instance" >&2
+            exit 0
+        fi
     fi
-    # stale PID file
+    # stale PID file — remove it
     rm -f "$PID_FILE"
 fi
 
-# Launch; record the PID so we only kill our own instances.
+# Acquire an exclusive lock (non-blocking: if another launcher holds
+# it, another instance is starting or running).
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    echo "another polybar launcher holds the lock — not starting another instance" >&2
+    exit 0
+fi
+
+# We hold the lock: re-check the PID (another launcher may have won the race).
+if [[ -f "$PID_FILE" ]]; then
+    recorded="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$recorded" ]] && kill -0 "$recorded" 2>/dev/null && pid_is_polybar "$recorded"; then
+        echo "polybar already running (pid $recorded) — not starting another instance" >&2
+        exit 0
+    fi
+    rm -f "$PID_FILE"
+fi
+
+# Start Polybar in the background, record the PID, and keep the lock
+# (fd 9) and this script alive until Polybar exits.
 polybar -c "$CONFIG" main >> "$LOG_FILE" 2>&1 &
 pid=$!
 printf '%s\n' "$pid" > "$PID_FILE"
 
-# Best-effort: reap our instance when the config exits
-( sleep 2; pgrep -P "$pid" >/dev/null 2>&1 && true ) &
+# Clean up the PID file when Polybar exits.
+( wait "$pid"; rm -f "$PID_FILE" ) &
 
+# Hold the lock for the lifetime of the Polybar process.
+wait "$pid"
 exit 0
