@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 #==========================================================
-#  Berserk Monochrome - Post-install verification
+#  Berserk Monochrome - Post-install verification (v2.2.1)
 #  Reuses the central XBPS manifest from lib/manifest.sh
 #==========================================================
 set -uo pipefail
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
 # shellcheck source=lib/manifest.sh
 source "$REPO_DIR/lib/manifest.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+# shellcheck source=lib/validate.sh
+source "$REPO_DIR/lib/validate.sh"
 
 FAILURES=0
 pass() { printf '[+] %s\n' "$*"; }
@@ -18,18 +24,17 @@ echo "=================================================="
 echo "  Berserk Monochrome — Verification"
 echo "=================================================="
 
-# ---- 1. Packages (required only; optional/hardware reported separately) ----
+# ---- 1. Required packages ----
 echo
 echo "--- Package check ---"
-all_pkgs="$(packages_for required)"
 while IFS= read -r pkg; do
     [[ -z "$pkg" ]] && continue
     if xbps-query -p pkgver "$pkg" >/dev/null 2>&1; then
-        pass "$pkg ($(xbps-query -p pkgver "$pkg" 2>/dev/null))"
+        pass "$pkg ($(xbps-query -p pkgver "$pkg" 2>/dev/null || echo ?))"
     else
         fail "package NOT installed: $pkg"
     fi
-done <<< "$all_pkgs"
+done <<< "$(packages_for required)"
 
 echo
 echo "--- Optional / hardware (informational) ---"
@@ -44,7 +49,22 @@ for cat in optional hardware; do
     done <<< "$(packages_for "$cat")"
 done
 
-# ---- 2. Config placement ----
+# ---- 2. Executables ----
+echo
+echo "--- Executables ---"
+for cmd in i3 i3lock startx dbus-run-session polybar rofi alacritty feh picom zsh bat neovim dunst pamixer; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        pass "$cmd on PATH"
+    else
+        if [[ "$cmd" == "i3" || "$cmd" == "i3lock" || "$cmd" == "startx" || "$cmd" == "dbus-run-session" ]]; then
+            fail "missing executable: $cmd"
+        else
+            skip "$cmd" "not on PATH"
+        fi
+    fi
+done
+
+# ---- 3. Config placement ----
 echo
 echo "--- Config placement ---"
 for f in \
@@ -64,40 +84,42 @@ do
     fi
 done
 
-# ---- 3. Syntax checks ----
+# launch.sh must be executable
+if [[ -f "$HOME/.config/polybar/launch.sh" && ! -x "$HOME/.config/polybar/launch.sh" ]]; then
+    fail "launch.sh is not executable"
+elif [[ -f "$HOME/.config/polybar/launch.sh" ]]; then
+    pass "launch.sh is executable"
+fi
+
+# ---- 4. Syntax checks ----
 echo
 echo "--- Syntax / runtime checks ---"
-if i3 -C -c "$HOME/.config/i3/config" >/dev/null 2>&1; then
-    pass "i3 config parses"
-elif command -v i3 >/dev/null 2>&1; then
-    fail "i3 config failed to parse"
-    i3 -C -c "$HOME/.config/i3/config" 2>&1 | head -20 || true
-else
-    skip "i3 config parse" "i3 not installed"
-fi
-
-# Polybar: only runtime-check when an X server exists; otherwise verify the config file exists
-if [[ ! -f "$HOME/.config/polybar/config.ini" ]]; then
-    fail "polybar config missing"
-elif [[ -n "${DISPLAY:-}" ]]; then
-    timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main >/dev/null 2>&1
-    rc=$?
-    if [[ "$rc" -eq 124 ]]; then
-        pass "polybar config loads (exit 124 = stayed up)"
-    elif [[ "$rc" -eq 0 ]]; then
-        pass "polybar config loads"
+if [[ -f "$HOME/.config/i3/config" ]]; then
+    if command -v i3 >/dev/null 2>&1; then
+        if i3 -C -c "$HOME/.config/i3/config" >/dev/null 2>&1; then
+            pass "i3 config parses"
+        else
+            fail "i3 config failed to parse"
+            i3 -C -c "$HOME/.config/i3/config" 2>&1 | head -20 || true
+        fi
     else
-        fail "polybar failed to start (exit $rc)"
-        polybar -c "$HOME/.config/polybar/config.ini" main 2>&1 | head -20 || true
+        skip "i3 config parse" "i3 not installed"
     fi
-else
-    skip "polybar runtime check" "no DISPLAY (TTY)"
 fi
 
-# Xinitrc sanity: must exec i3 and be executable
+# launch.sh syntax
+if [[ -f "$HOME/.config/polybar/launch.sh" ]]; then
+    if bash -n "$HOME/.config/polybar/launch.sh" >/dev/null 2>&1; then
+        pass "launch.sh parses"
+    else
+        fail "launch.sh has syntax errors"
+    fi
+fi
+
+# xinitrc must exec i3 (via dbus-run-session) and be executable
 if [[ -f "$HOME/.xinitrc" ]]; then
-    if grep -q 'exec i3' "$HOME/.xinitrc"; then
-        pass ".xinitrc execs i3"
+    if grep -q 'dbus-run-session -- i3\|exec i3' "$HOME/.xinitrc"; then
+        pass ".xinitrc execs i3 (via dbus-run-session)"
     else
         fail ".xinitrc does not exec i3"
     fi
@@ -108,31 +130,117 @@ if [[ -f "$HOME/.xinitrc" ]]; then
     fi
 fi
 
-# ---- 4. Font check ----
-echo
-echo "--- Font check ---"
-FONT_OUT="$(fc-match "JetBrainsMono Nerd Font" 2>&1)"
-echo "  fc-match: $FONT_OUT"
-if echo "$FONT_OUT" | grep -qi "nerd"; then
-    pass "JetBrainsMono Nerd Font resolves"
+# ---- 5. Polybar runtime (only when X is present) ----
+if [[ ! -f "$HOME/.config/polybar/config.ini" ]]; then
+    fail "polybar config missing"
+elif [[ -n "${DISPLAY:-}" ]]; then
+    timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main >/dev/null 2>&1
+    rc=$?
+    if [[ "$rc" -eq 124 || "$rc" -eq 0 ]]; then
+        pass "polybar config loads"
+    else
+        fail "polybar failed to start (exit $rc)"
+    fi
 else
-    fail "JetBrainsMono Nerd Font NOT resolved ($FONT_OUT)"
+    skip "polybar runtime check" "no DISPLAY (TTY)"
 fi
 
-# ---- 5. State manifest (if present) ----
+# ---- 6. Font check ----
+echo
+echo "--- Font check ---"
+if command -v fc-match >/dev/null 2>&1; then
+    FONT_OUT="$(fc-match "JetBrainsMono Nerd Font" 2>&1)"
+    echo "  fc-match: $FONT_OUT"
+    if echo "$FONT_OUT" | grep -qi "nerd"; then
+        pass "JetBrainsMono Nerd Font resolves"
+    else
+        fail "JetBrainsMono Nerd Font NOT resolved ($FONT_OUT)"
+    fi
+else
+    skip "font check" "fc-match not found"
+fi
+
+# ---- 7. State manifest + integrity ----
 echo
 echo "--- State manifest ---"
 STATE_FILE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
 if [[ -f "$STATE_FILE" ]]; then
-    if grep -q $'^complete\tyes$' "$STATE_FILE"; then
+    if validate_manifest; then
+        pass "manifest valid (strict schema)"
+    else
+        fail "manifest invalid"
+        validate_manifest 2>&1 | sed 's/^/    /' || true
+    fi
+    ts="$(state_transaction_state 2>/dev/null || true)"
+    if [[ "$ts" == "complete" ]]; then
         pass "installation marked complete"
     else
-        fail "state manifest present but not marked complete"
+        fail "installation not marked complete (state: $ts)"
     fi
-    deployed="$(grep -c $'^deployed\t' "$STATE_FILE" 2>/dev/null || echo 0)"
-    pass "state manifest records $deployed deployed file(s)"
+    # integrity: deployed files hash-match
+    bad=0
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        path target hash
+        path="$(printf '%s' "$line" | cut -f1)"
+        target="$(printf '%s' "$line" | cut -f2)"
+        hash="$(printf '%s' "$line" | cut -f3)"
+        [[ -z "$path" ]] && continue
+        if [[ -L "$path" ]]; then
+            rt="$(readlink -- "$path")"
+            if [[ ! -e "$path" ]]; then
+                fail "dangling symlink: $path -> $rt"
+                bad=$((bad+1))
+                continue
+            fi
+            # verify recorded hash matches linked content
+            cur="$(hash_file "$path" 2>/dev/null || true)"
+            if [[ -n "$cur" && "$cur" != "$hash" ]]; then
+                fail "hash mismatch (symlink): $path"
+                bad=$((bad+1))
+            fi
+        elif [[ -f "$path" ]]; then
+            cur="$(hash_file "$path" 2>/dev/null || true)"
+            if [[ -z "$cur" ]]; then
+                fail "cannot hash: $path"
+                bad=$((bad+1))
+            elif [[ "$cur" != "$hash" ]]; then
+                fail "hash mismatch: $path (user-modified?)"
+                bad=$((bad+1))
+            fi
+        else
+            fail "deployed file missing: $path"
+            bad=$((bad+1))
+        fi
+    done < <(state_deployed_list)
+    [[ "$bad" -eq 0 ]] && pass "all deployed files hash-match"
+
+    # backup dir validity
+    bd="$(state_backup_dir 2>/dev/null || true)"
+    if [[ -n "$bd" ]]; then
+        if validate_backup_dir "$bd" >/dev/null 2>&1; then
+            pass "backup dir present and valid"
+        else
+            skip "backup dir" "missing or invalid ($bd)"
+        fi
+    fi
 else
     skip "state manifest" "not found (verifying without state)"
+fi
+
+# ---- 8. Services (Void only; informative) ----
+echo
+echo "--- Services ---"
+if [[ -d /var/service ]]; then
+    for svc in dbus elogind alsa; do
+        if [[ -L "/var/service/$svc" ]]; then
+            pass "$svc enabled"
+        else
+            fail "$svc NOT enabled (link missing from /var/service)"
+        fi
+    done
+else
+    skip "services" "/var/service not present (non-Void)"
 fi
 
 # ---- Result ----

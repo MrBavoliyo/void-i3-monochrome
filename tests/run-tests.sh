@@ -155,7 +155,7 @@ finish_case
 echo "== scenario 2: --version prints version"
 new_case 02
 OUT="$(run_install --version)"; check_rc "$?" 0 "version exits 0"
-[[ "$OUT" == "v2.2.0" ]] && { PASS=$((PASS+1)); echo "[PASS] version is v2.2.0"; } || { FAIL=$((FAIL+1)); echo "[FAIL] version is v2.2.0 (got '$OUT')"; FAILED_TESTS+=("version is v2.2.0"); }
+[[ "$OUT" == "v2.2.1" ]] && { PASS=$((PASS+1)); echo "[PASS] version is v2.2.1"; } || { FAIL=$((FAIL+1)); echo "[FAIL] version is v2.2.1 (got '$OUT')"; FAILED_TESTS+=("version is v2.2.1"); }
 finish_case
 
 # ---------------------------------------------------------------
@@ -228,7 +228,7 @@ finish_case
 echo "== scenario 12: .xinitrc execs i3 and is executable"
 new_case 12
 run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
-check_grep "$HOME/.xinitrc" "exec i3" ".xinitrc execs i3"
+check_grep "$HOME/.xinitrc" "dbus-run-session -- i3" ".xinitrc execs i3 via dbus-run-session"
 [[ -x "$HOME/.xinitrc" ]] && { PASS=$((PASS+1)); echo "[PASS] .xinitrc is executable"; } || { FAIL=$((FAIL+1)); echo "[FAIL] .xinitrc executable"; FAILED_TESTS+=(".xinitrc executable"); }
 finish_case
 
@@ -346,7 +346,135 @@ export FORCE_FAIL_PKG="i3"
 run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
 check_rc "$rc" 1 "install fails when package fails"
 [[ -f "$HOME/.config/i3/config" ]] && grep -q "user's own config" "$HOME/.config/i3/config" && { PASS=$((PASS+1)); echo "[PASS] rollback restored original config"; } || { FAIL=$((FAIL+1)); echo "[FAIL] rollback restored original config"; FAILED_TESTS+=("rollback restores backup"); }
-check_file_absent "$HOME/.local/state/void-i3-monochrome/manifest.tsv" "state manifest removed after rollback"
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+[[ -f "$STATE" ]] && grep -q $'^transaction_state\tfailed$' "$STATE" && { PASS=$((PASS+1)); echo "[PASS] transaction marked failed"; } || { FAIL=$((FAIL+1)); echo "[FAIL] transaction marked failed"; FAILED_TESTS+=("transaction marked failed"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 25: dry-run does not touch an existing incomplete manifest"
+new_case 25
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+# corrupt transaction state to simulate an interrupted transaction
+sed -i 's/^transaction_state\tcomplete$/transaction_state\tin-progress/; /^complete\tyes$/d' "$STATE"
+BEFORE="$(md5sum "$STATE" | cut -d' ' -f1)"
+run_install --dry-run --yes >/dev/null 2>&1; rc=$?
+AFTER="$(md5sum "$STATE" | cut -d' ' -f1)"
+check_rc "$rc" 0 "dry-run exits 0"
+[[ "$BEFORE" == "$AFTER" ]] && { PASS=$((PASS+1)); echo "[PASS] manifest untouched by dry-run"; } || { FAIL=$((FAIL+1)); echo "[FAIL] manifest untouched by dry-run"; FAILED_TESTS+=("dry-run manifest untouched"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 26: symlink mode installs symlinks; uninstall removes them"
+new_case 26
+run_install --symlink --yes --no-verify --allow-non-void >/dev/null 2>&1
+check_symlink "$HOME/.config/i3/config" "symlink mode creates symlink"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "uninstall exits 0"
+check_file_absent "$HOME/.config/i3/config" "uninstall removes symlinked config"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 27: verify detects user-modified deployed file"
+new_case 27
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+echo "user edits" >> "$HOME/.config/i3/config"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "verify fails after user edit"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 28: uninstall preserves user-modified file and keeps manifest"
+new_case 28
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+echo "user edits" >> "$HOME/.config/i3/config"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes >/dev/null 2>&1
+check_file_exists "$HOME/.config/i3/config" "user-modified file preserved"
+grep -q "user edits" "$HOME/.config/i3/config" && { PASS=$((PASS+1)); echo "[PASS] user edits intact"; } || { FAIL=$((FAIL+1)); echo "[FAIL] user edits intact"; FAILED_TESTS+=("user edits intact"); }
+check_file_exists "$HOME/.local/state/void-i3-monochrome/manifest.tsv" "manifest kept when files preserved"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 29: reinstall preserves original backup dir (upgrade)"
+new_case 29
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+# user modifies a deployed config
+echo "user edits" >> "$HOME/.config/i3/config"
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+BW1="$(grep -E $'^backup_dir\t' "$STATE" 2>/dev/null | cut -f2)"
+[[ -n "$BW1" && -d "$BW1" ]] && { PASS=$((PASS+1)); echo "[PASS] backup_dir recorded after upgrade"; } || { FAIL=$((FAIL+1)); echo "[FAIL] backup_dir recorded after upgrade"; FAILED_TESTS+=("backup_dir recorded after upgrade"); }
+# user modifies another deployed config
+echo "another edit" >> "$HOME/.config/rofi/config.rasi"
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+BW2="$(grep -E $'^backup_dir\t' "$STATE" 2>/dev/null | cut -f2)"
+[[ "$BW2" == "$BW1" ]] && { PASS=$((PASS+1)); echo "[PASS] original backup_dir preserved across upgrades"; } || { FAIL=$((FAIL+1)); echo "[FAIL] original backup_dir preserved across upgrades"; FAILED_TESTS+=("original backup_dir preserved"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 30: manifest corruption makes uninstall refuse"
+new_case 30
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+printf 'bogus_key\twhatever\n' >> "$STATE"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "corrupted manifest -> uninstall refuses"
+check_file_exists "$HOME/.config/i3/config" "corrupted manifest -> nothing removed"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 31: symlinked parent directory rejected during install"
+new_case 31
+mkdir -p "$HOME/.config"
+mkdir -p "$HOME/real_i3dir"
+ln -s "$HOME/real_i3dir" "$HOME/.config/i3"
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "symlinked parent rejected (install fails)"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 32: incomplete transaction triggers recovery gate"
+new_case 32
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+sed -i 's/^transaction_state\tcomplete$/transaction_state\tin-progress/; /^complete\tyes$/d' "$STATE"
+# recover via --recover
+run_install --recover --yes --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "--recover restores and exits 0"
+STATE2="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+[[ ! -f "$STATE2" ]] && { PASS=$((PASS+1)); echo "[PASS] manifest removed after recovery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] manifest removed after recovery"; FAILED_TESTS+=("manifest removed after recovery"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 33: dangling symlink detected by verify (symlink mode)"
+new_case 33
+run_install --symlink --yes --no-verify --allow-non-void >/dev/null 2>&1
+# simulate a dangling symlink: point the deployed link at a nonexistent target
+LANDED="$HOME/.config/i3/config"
+ln -sf "$HOME/nonexistent-target" "$LANDED"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "verify fails on dangling symlink"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 34: strict manifest validation rejects bad sha256"
+new_case 34
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+sed -i -E 's/^(deployed\t[^\t]+\t)[0-9a-f]{64}$/\1nothexnotavalidhash/' "$STATE"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "verify fails on bad sha256"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 35: uninstall removes only net-new packages (pkg_preexisted preserved)"
+new_case 35
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+N_PREX="$(grep -c $'^pkg_preexisted\t' "$STATE" 2>/dev/null || echo 0)"
+[[ "$N_PREX" -ge 1 ]] && { PASS=$((PASS+1)); echo "[PASS] pre-existing packages recorded ($N_PREX)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pre-existing recorded"; FAILED_TESTS+=("pre-existing recorded"); }
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes --remove-packages --dry-run >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "dry-run package removal exits 0"
 finish_case
 
 # ---------------------------------------------------------------

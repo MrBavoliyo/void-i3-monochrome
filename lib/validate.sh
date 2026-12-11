@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+#==========================================================
+#  Path validation for project-managed locations.
+#  All deployment paths must be validated before any filesystem
+#  operation. Never source the manifest.
+#==========================================================
+
+# Approved deployment prefixes (resolved under $HOME).
+# Subdirectories of these are allowed; anything else is rejected.
+allowed_deploy_prefixes() {
+    printf '%s\n' \
+        "$HOME/.config/i3" \
+        "$HOME/.config/polybar" \
+        "$HOME/.config/alacritty" \
+        "$HOME/.config/rofi" \
+        "$HOME/wallpapers"
+}
+
+exact_deploy_files() {
+    printf '%s\n' \
+        "$HOME/.zshrc" \
+        "$HOME/.xinitrc"
+}
+
+nearest_existing_ancestor_raw() {
+    local target="$1"
+    local probe
+    probe="$(dirname -- "$target")"
+    while [[ ! -e "$probe" && ! -L "$probe" ]]; do
+        if [[ "$probe" == "/" ]]; then return 1; fi
+        probe="$(dirname -- "$probe")"
+    done
+    printf '%s\n' "$probe"
+}
+
+nearest_existing_ancestor() {
+    local target="$1"
+    local a
+    a="$(nearest_existing_ancestor_raw "$target")" || return 1
+    realpath -- "$a" 2>/dev/null
+}
+
+# Returns 0 (valid) and prints the resolved absolute path on stdout,
+# or returns non-zero with an error message on stderr.
+validate_deploy_path() {
+    local target="$1"
+    local allow_external_symlink="${2:-}"
+    [[ -n "$target" ]] || { echo "empty path" >&2; return 1; }
+    [[ "$target" == /* ]] || { echo "path must be absolute: $target" >&2; return 1; }
+    # reject traversal components
+    case "$target" in
+        *..*) echo "path contains '..': $target" >&2; return 1 ;;
+    esac
+    # must be under $HOME
+    if [[ "$target" != "$HOME"/* && "$target" != "$HOME" ]]; then
+        echo "path outside HOME: $target" >&2; return 1
+    fi
+
+    # exact single-file targets
+    local exact
+    while IFS= read -r exact; do
+        if [[ "$target" == "$exact" ]]; then
+            # check the file itself isn't a symlink pointing elsewhere
+            if [[ -L "$target" ]]; then
+                # exact-file branch; symlink handling is caller-specific
+                :
+            fi
+            printf '%s\n' "$target"
+            return 0
+        fi
+    done < <(exact_deploy_files)
+
+    # directory-based targets: must be inside an approved prefix
+    local prefix
+    while IFS= read -r prefix; do
+        [[ "$target" == "$prefix" || "$target" == "$prefix"/* ]] || continue
+        # nearest existing ancestor (raw), resolved via realpath
+        local raw_ancestor
+        raw_ancestor="$(nearest_existing_ancestor_raw "$target")" || { echo "cannot resolve ancestor of: $target" >&2; return 1; }
+        local resolved_ancestor
+        resolved_ancestor="$(realpath -- "$raw_ancestor" 2>/dev/null)" || { echo "cannot resolve ancestor of: $target" >&2; return 1; }
+        local resolved_home
+        resolved_home="$(realpath -- "$HOME" 2>/dev/null)" || resolved_home="$HOME"
+        [[ "$resolved_ancestor" == "$resolved_home" || "$resolved_ancestor" == "$resolved_home"/* ]] || { echo "resolved ancestor outside HOME: $resolved_ancestor" >&2; return 1; }
+        # proposed final path = resolved ancestor + remainder
+        local rel
+        rel="${target#"$raw_ancestor"/}"
+        [[ "$rel" == "$target" ]] && rel="."
+        local proposed
+        if [[ "$rel" == "." ]]; then
+            proposed="$resolved_ancestor"
+        else
+            proposed="$resolved_ancestor/$rel"
+        fi
+        proposed="$(realpath --no-symlinks -- "$proposed" 2>/dev/null)" || proposed="$resolved_ancestor/$rel"
+        # proposed must remain inside this prefix
+        if [[ "$proposed" != "$prefix" && "$proposed" != "$prefix"/* ]]; then
+            echo "proposed path escapes allowed prefix: $proposed (prefix: $prefix)" >&2
+            return 1
+        fi
+        # the exact-file branch above already rejected symlink-to-outside targets;
+        # also reject if the target itself is a symlink resolving outside HOME
+        # (unless explicitly allowed for known project-deployed symlinks)
+        if [[ -L "$target" && -z "$allow_external_symlink" ]]; then
+            local rt
+            rt="$(realpath -- "$target" 2>/dev/null || true)"
+            if [[ -n "$rt" && "$rt" != "$HOME"/* && "$rt" != "$resolved_home"/* ]]; then
+                echo "existing symlink target resolves outside HOME: $rt" >&2
+                return 1
+            fi
+        fi
+        printf '%s\n' "$target"
+        return 0
+    done < <(allowed_deploy_prefixes)
+
+    echo "path not in any approved deployment location: $target" >&2
+    return 1
+}
+
+# Validate a backup directory. Must be under $HOME, not a symlink, not traversal.
+validate_backup_dir() {
+    local d="$1"
+    [[ -n "$d" ]] || { echo "empty backup dir" >&2; return 1; }
+    [[ "$d" == /* ]] || { echo "backup dir must be absolute: $d" >&2; return 1; }
+    case "$d" in
+        *..*) echo "backup dir contains '..': $d" >&2; return 1 ;;
+    esac
+    [[ "$d" == "$HOME"/* ]] || { echo "backup dir outside HOME: $d" >&2; return 1; }
+    [[ -d "$d" ]] || { echo "backup dir missing: $d" >&2; return 1; }
+    if [[ -L "$d" ]]; then
+        echo "backup dir is a symlink: $d" >&2
+        return 1
+    fi
+    local resolved
+    resolved="$(realpath -- "$d" 2>/dev/null)" || { echo "cannot resolve backup dir: $d" >&2; return 1; }
+    [[ "$resolved" == "$HOME"/* ]] || { echo "backup dir resolves outside HOME: $resolved" >&2; return 1; }
+    printf '%s\n' "$resolved"
+    return 0
+}

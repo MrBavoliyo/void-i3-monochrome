@@ -29,6 +29,8 @@ PACKAGES_REQUIRED=(
     gnome-calculator
     i3lock
     dex
+    xinit
+    dbus
 )
 
 # Optional extras — installed only with --with-optional.

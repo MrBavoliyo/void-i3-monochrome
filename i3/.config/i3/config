@@ -1,6 +1,6 @@
 # ---- Berserk Monochrome i3 config ----
 set $mod Mod4
-exec_always --no-startup-id polybar -c ~/.config/polybar/config.ini main > /tmp/polybar.log 2>&1 &
+exec_always --no-startup-id ~/.config/polybar/launch.sh > /tmp/polybar.log 2>&1 &
 font pango:JetBrainsMono Nerd Font 10
 floating_modifier $mod
 
@@ -105,7 +105,7 @@ bindsym XF86AudioRaiseVolume exec "pamixer -ui 3"
 bindsym XF86AudioLowerVolume exec "pamixer -ud 3"
 bindsym XF86AudioMute exec "pamixer -t"
 bindsym $mod+Shift+p exec gnome-calculator
-bindsym $mod+l exec "sleep 0.1 && i3lock --blur 5"
+bindsym $mod+l exec "sleep 0.1 && i3lock"
 bindsym $mod+q exec --no-startup-id rofi -show drun
 
 # Autoload / daemons
