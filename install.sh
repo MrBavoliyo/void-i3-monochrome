@@ -624,6 +624,20 @@ deploy_mapping() {
     printf '%s\t%s\n' "$REPO_DIR/wallpapers" "$HOME/wallpapers"
 }
 
+# Existing backup targets: every deploy_mapping destination that exists
+# (or is a symlink), plus the two top-level dotfiles. Emits one
+# destination per line; callers read it into their own arrays.
+existing_backup_targets() {
+    local dst
+    while IFS=$'\t' read -r _ dst; do
+        [[ -n "$dst" ]] || continue
+        if [[ -e "$dst" || -L "$dst" ]]; then printf '%s\n' "$dst"; fi
+    done < <(deploy_mapping)
+    for dst in "$HOME/.zshrc" "$HOME/.xinitrc"; do
+        if [[ -e "$dst" || -L "$dst" ]]; then printf '%s\n' "$dst"; fi
+    done
+}
+
 # Resolve the actual payload subdirectory inside a payload item.
 resolve_src_inner() {
     local item="$1"
@@ -1266,9 +1280,7 @@ main() {
         info "Dry-run — showing execution plan (nothing will be changed):"
         install_packages
         local to_backup=() t
-        while IFS=$'\t' read -r _ dst; do [[ -e "$dst" || -L "$dst" ]] && to_backup+=("$dst"); done < <(deploy_mapping)
-        [[ -e "$HOME/.zshrc" || -L "$HOME/.zshrc" ]] && to_backup+=("$HOME/.zshrc")
-        [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]] && to_backup+=("$HOME/.xinitrc")
+        while IFS= read -r t; do to_backup+=("$t"); done < <(existing_backup_targets)
         if [[ ${#to_backup[@]} -gt 0 ]]; then
             log_dry "back up ${#to_backup[@]} existing item(s): ${to_backup[*]}"
         fi
@@ -1292,9 +1304,7 @@ main() {
 
     # backup existing user configs (only those not already managed and unchanged)
     local to_backup=() t
-    while IFS=$'\t' read -r _ dst; do [[ -e "$dst" || -L "$dst" ]] && to_backup+=("$dst"); done < <(deploy_mapping)
-    [[ -e "$HOME/.zshrc" || -L "$HOME/.zshrc" ]] && to_backup+=("$HOME/.zshrc")
-    [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]] && to_backup+=("$HOME/.xinitrc")
+    while IFS= read -r t; do to_backup+=("$t"); done < <(existing_backup_targets)
 
     if [[ ${#to_backup[@]} -gt 0 ]]; then
         BACKUP_DIR="$(unique_backup_dir)"
