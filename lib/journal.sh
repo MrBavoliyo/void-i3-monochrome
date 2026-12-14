@@ -18,26 +18,40 @@ JOURNAL_SCHEMA="v2"
 
 # Global array filled by journal_split_row: the 7 fields of one journal
 # row (op target status existed_before original_type original_target
-# backup_path). Short rows leave trailing entries empty.
+# backup_path). Short rows leave trailing entries empty; oversized rows
+# extend the array past index 6. Check JOURNAL_FIELD_COUNT to tell short
+# and oversized rows apart from exact ones.
 declare -a JOURNAL_FIELDS=("" "" "" "" "" "" "")
 
-# Split one journal row into JOURNAL_FIELDS[0..6] exactly, by position.
+# Raw field count of the row most recently split by journal_split_row.
+# Tabs are counted before any merging, so empty fields are counted too.
+JOURNAL_FIELD_COUNT=0
+
+# Split one journal row into JOURNAL_FIELDS[0..6] exactly, by position,
+# and set JOURNAL_FIELD_COUNT to the raw field count.
 # `IFS=$'\t' read -r` collapses runs of tabs (tab is an IFS whitespace
 # character), so an empty middle field — e.g. an empty original_target —
 # shifts the trailing backup_path into the wrong slot. This splitter uses
-# parameter expansion, which honours empty fields. Returns the index of
-# the last field assigned.
+# parameter expansion, which honours empty fields. Fields past the 7th
+# extend JOURNAL_FIELDS beyond index 6; JOURNAL_FIELD_COUNT exposes the
+# true count so callers can reject oversized rows.
+# Returns 0 for any non-empty line (a successful parse) and 1 for an
+# empty line — a status safe to use as a bare call under `set -e`.
 journal_split_row() {
     local rest="$1" field i=0
     JOURNAL_FIELDS=("" "" "" "" "" "" "")
+    JOURNAL_FIELD_COUNT=0
+    [[ -n "$rest" ]] || return 1
     while [[ "$rest" == *$'\t'* ]]; do
         field="${rest%%$'\t'*}"
-        JOURNAL_FIELDS[$i]="$field"
+        JOURNAL_FIELDS[i]="$field"
         rest="${rest#*$'\t'}"
         i=$((i+1))
+        JOURNAL_FIELD_COUNT=$((JOURNAL_FIELD_COUNT+1))
     done
-    JOURNAL_FIELDS[$i]="$rest"
-    return "$i"
+    JOURNAL_FIELDS[i]="$rest"
+    JOURNAL_FIELD_COUNT=$((JOURNAL_FIELD_COUNT+1))
+    return 0
 }
 
 # Initialize a fresh journal with schema header.
@@ -165,13 +179,21 @@ journal_validate() {
         op="${JOURNAL_FIELDS[0]}"; target="${JOURNAL_FIELDS[1]}"; status="${JOURNAL_FIELDS[2]}"
         existed="${JOURNAL_FIELDS[3]}"; otype="${JOURNAL_FIELDS[4]}"
         [[ -z "$op" && -z "$target" && -z "$status" ]] && continue
-        # Schema header line
-        if [[ "$op" == "journal" && "$target" == "v2" ]]; then
+        # Schema header line: exactly two fields, "journal\tv2".
+        if [[ "$op" == "journal" ]]; then
+            if [[ $JOURNAL_FIELD_COUNT -ne 2 || "$target" != "v2" ]]; then
+                echo "malformed journal header: $line" >&2; return 1
+            fi
             seen_header=1
             continue
         fi
         if [[ $seen_header -eq 0 ]]; then
             echo "journal missing schema header" >&2; return 1
+        fi
+        # Data rows: exactly seven fields — reject truncated and oversized.
+        if [[ $JOURNAL_FIELD_COUNT -ne 7 ]]; then
+            echo "journal row needs exactly 7 fields, got $JOURNAL_FIELD_COUNT: $line" >&2
+            return 1
         fi
         case "$op" in
             backup|deploy|service_link|package|verify) ;;
@@ -189,6 +211,12 @@ journal_validate() {
             file|dir|symlink|absent|other|unknown) ;;
             *) echo "invalid original_type: $otype" >&2; return 1 ;;
         esac
+        # Backup rows must carry the snapshot path. Existence of the
+        # snapshot is checked at restore time, not here — a planned row
+        # may legitimately not have its backup yet.
+        if [[ "$op" == "backup" && -z "${JOURNAL_FIELDS[6]}" ]]; then
+            echo "backup journal row without backup_path: $line" >&2; return 1
+        fi
         case "$op" in
             service_link)
                 if ! is_approved_service_link "$target"; then

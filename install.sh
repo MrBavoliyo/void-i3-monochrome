@@ -290,7 +290,7 @@ recover_interrupted_transaction() {
 
         case "$status" in
             done)
-                if [[ "$existed" == "yes" && -n "$bp" && -e "$bp" ]]; then
+                if [[ "$existed" == "yes" && -n "$bp" && ( -e "$bp" || -L "$bp" ) ]]; then
                     # The target existed before the transaction and we have a backup.
                     if restore_backup_entry "$bp" "$target"; then
                         restored=$((restored+1))
@@ -314,7 +314,7 @@ recover_interrupted_transaction() {
             planned)
                 # The operation may or may not have executed. Inspect the disk.
                 if [[ -e "$target" || -L "$target" ]]; then
-                    if [[ "$existed" == "yes" && -n "$bp" && -e "$bp" ]]; then
+                    if [[ "$existed" == "yes" && -n "$bp" && ( -e "$bp" || -L "$bp" ) ]]; then
                         if restore_backup_entry "$bp" "$target"; then
                             restored=$((restored+1))
                             info "restored original (planned): $target"
@@ -393,7 +393,9 @@ recover_interrupted_transaction() {
         [[ "$op" == "journal" ]] && continue
         [[ "$op" != "backup" ]] && continue
         [[ "$status" != "done" ]] && continue
-        [[ -z "$bp" || ! -e "$bp" ]] && continue
+        # -L as well as -e: the backup of a dangling symlink is itself
+        # dangling, and must still be restored.
+        [[ -z "$bp" || ( ! -e "$bp" && ! -L "$bp" ) ]] && continue
 
         if restore_backup_entry "$bp" "$target"; then
             restored=$((restored+1))

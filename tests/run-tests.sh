@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  54-scenario test suite — temp HOME, mocked commands
+#  56-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -630,7 +630,7 @@ sed -i '1s/^journal.*$/journal\tv1/' "$JOURNAL"
 sed -i $'s/^transaction_state\t.*/transaction_state\tin-progress/' "$SDIR/manifest.tsv"
 OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
 check_rc "$rc" 1 "corrupt journal header -> --recover exits 1"
-if [[ "$OUT" == *"schema header"* || "$OUT" == *"invalid"* ]]; then
+if [[ "$OUT" == *"malformed journal header"* ]]; then
     PASS=$((PASS+1)); echo "[PASS] corrupt header reported"
 else
     FAIL=$((FAIL+1)); echo "[FAIL] corrupt header reported (out: $OUT)"; FAILED_TESTS+=("corrupt header msg")
@@ -881,6 +881,81 @@ if grep -qF $'pkg_new\ti3' "$STATE_FILE"; then
     PASS=$((PASS+1)); echo "[PASS] other-key row untouched"
 else
     FAIL=$((FAIL+1)); echo "[FAIL] pkg_new row lost"; FAILED_TESTS+=("other keys kept")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 55: journal_split_row contract under set -e"
+new_case 55
+cat > "$TEST_ROOT/split_contract.sh" <<'EOS'
+#!/usr/bin/env bash
+# Regression guard for the journal_split_row contract: it must return 0
+# for any non-empty line (a bare call under `set -e` must not abort the
+# shell) and 1 for an empty line, with JOURNAL_FIELD_COUNT exposing the
+# RAW tab-separated field count and empty fields preserved in place.
+set -euo pipefail
+# shellcheck source=lib/journal.sh
+source "${1:?repo dir}/lib/journal.sh"
+
+# (a) exact 7-field row with an empty original_target and an empty
+#     trailing backup_path: bare call must succeed and keep alignment.
+journal_split_row $'deploy\t/home/u/.config/i3\tplanned\tyes\tdir\t\t'
+[[ ${JOURNAL_FIELD_COUNT} -eq 7 ]]
+[[ ${JOURNAL_FIELDS[0]} == deploy ]]
+[[ ${JOURNAL_FIELDS[1]} == /home/u/.config/i3 ]]
+[[ ${JOURNAL_FIELDS[2]} == planned && ${JOURNAL_FIELDS[3]} == yes ]]
+[[ ${JOURNAL_FIELDS[4]} == dir ]]
+[[ -z ${JOURNAL_FIELDS[5]} && -z ${JOURNAL_FIELDS[6]} ]]
+
+# (b) empty line returns 1 without aborting the shell (guarded call).
+rc=0
+journal_split_row "" && rc=0 || rc=$?
+[[ "$rc" -eq 1 ]]
+
+# (c) oversized row: field count reflects the raw count, extra slot kept.
+journal_split_row $'a\tb\tc\td\te\tf\tg\th'
+[[ ${JOURNAL_FIELD_COUNT} -eq 8 ]]
+[[ ${JOURNAL_FIELDS[7]} == h ]]
+
+# (d) short row: field count reflects the raw count, missing slots empty.
+journal_split_row $'a\tb\tc'
+[[ ${JOURNAL_FIELD_COUNT} -eq 3 ]]
+[[ -z ${JOURNAL_FIELDS[3]} ]]
+
+echo SPLIT-OK
+EOS
+OUT="$(bash "$TEST_ROOT/split_contract.sh" "$REPO_DIR" 2>&1)"; rc=$?
+check_rc "$rc" 0 "split contract script survives set -e (old contract returned the field count and aborted)"
+if [[ "$OUT" == *SPLIT-OK* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] all journal_split_row assertions held"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] split contract: $OUT"; FAILED_TESTS+=("split contract")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 56: recovery restores an original dangling symlink"
+new_case 56
+mkdir -p "$HOME/.config/i3"
+ln -s /nowhere/at/all "$HOME/.config/i3/config"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+# MODE=copy: cp -a cannot write through the dangling symlink, so the
+# first install fails and rolls back — but the backup phase snapshotted
+# the symlink first, so recovery has the evidence it needs.
+check_rc "$rc" 1 "first install fails: cp -a cannot write through a dangling symlink"
+SDIR="$HOME/.local/state/void-i3-monochrome"
+MANIFEST="$SDIR/manifest.tsv"
+# Simulate a crash instead of a clean rollback: transaction left
+# in-progress and the link replaced by a regular file.
+sed -i $'s/^transaction_state\t.*/transaction_state\tin-progress/' "$MANIFEST"
+rm -f "$HOME/.config/i3/config"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "--recover exits 0 after dangling-symlink crash"
+if [[ -L "$HOME/.config/i3/config" && "$(readlink -- "$HOME/.config/i3/config")" == "/nowhere/at/all" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] original dangling symlink restored"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] config after recover: $(ls -l "$HOME/.config/i3/config" 2>&1)"; FAILED_TESTS+=("dangling symlink restore")
 fi
 finish_case
 

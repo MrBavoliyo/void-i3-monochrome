@@ -1,3 +1,4 @@
 .dotfiles_backup/
 *.log
 .DS_Store
+.agent-progress.md
