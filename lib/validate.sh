@@ -40,27 +40,6 @@ nearest_existing_ancestor() {
     realpath -- "$a" 2>/dev/null
 }
 
-# Returns 0 if any ancestor directory between $HOME and $target is a symlink.
-# The $HOME root itself being a symlink is acceptable (common user namespace setup).
-has_symlink_ancestor() {
-    local target="$1"
-    local rel="${target#"$HOME"/}"
-    local cur="$HOME" rest="$rel" comp
-    # Skip checking the home root itself — it's OK if $HOME is a symlink.
-    # Actually, we should start fresh for each component after the first.
-    while [[ "$rest" == */* ]]; do
-        comp="${rest%%/*}"
-        cur="$cur/$comp"
-        if [[ -L "$cur" ]]; then
-            return 0
-        fi
-        rest="${rest#*/}"
-    done
-    # If rest is non-empty, the target itself is a file/directory — check if it's a symlink
-    # that resolves outside (this is also OK if it's the known deployed symlink).
-    return 1
-}
-
 # Returns 0 (valid) and prints the resolved absolute path on stdout,
 # or returns non-zero with an error message on stderr.
 validate_deploy_path() {
@@ -122,7 +101,7 @@ validate_deploy_path() {
         # Reject if any PATH COMPONENT (parent directories) between the final target and
         # the home root is a symlink. The home root itself being a link is acceptable.
         local rel_component cur comp
-        rel_component="${target#$HOME/}"  # e.g., ".config/i3/config"
+        rel_component="${target#"$HOME"/}"  # e.g., ".config/i3/config"
         cur="$HOME"  # start at the full home path; the first component will be appended
         while [[ "$rel_component" == */* ]]; do
             comp="${rel_component%%/*}"
@@ -132,10 +111,6 @@ validate_deploy_path() {
         done
         # (Note: the final directory/component itself is allowed to be a symlink via
         # allow_external_symlink; we only check proper parents).
-        if ! has_symlink_ancestor "$target" 2>/dev/null; then
-            echo "path traverses a symlinked directory: $target" >&2
-            return 1
-        fi
         # the exact-file branch above already rejected symlink-to-outside targets;
         # also reject if the target itself is a symlink resolving outside HOME
         # (unless explicitly allowed for known project-deployed symlinks)

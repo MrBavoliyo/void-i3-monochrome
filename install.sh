@@ -100,6 +100,7 @@ do_log
 # ---------- Preflight ----------
 check_os() {
     local id=""
+    # shellcheck source=/dev/null
     [[ -r /etc/os-release ]] && id="$(. /etc/os-release && echo "${ID:-}")"
     if [[ "$id" != "void" ]]; then
         if [[ "$ALLOW_NON_VOID" == true ]]; then
@@ -571,7 +572,6 @@ backup_existing() {
         # record the backup target so the uninstaller can restore it
         if ! grep -qF $'^backup\t'"$t" "$STATE_FILE" 2>/dev/null; then
             state_add_row "backup"$'\t'"$t"
-            echo "DEBUG: added backup row for target='$t' rel='$rel'" >&2
         fi
     done
 }
@@ -735,7 +735,7 @@ deploy_zsh() {
             info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
             local existed otype otarget
             read -r existed otype otarget < <(journal_capture_original_state "$zsh_dst")
-            journal_add deploy "$zsh_dst" done "$existed" "$otype" "$otarget" ""
+            journal_add deploy "$zsh_dst" "done" "$existed" "$otype" "$otarget" ""
             DEPLOYED_PATHS+=("$zsh_dst")
             DEPLOYED_LINK_TARGETS+=("$zsh_src")
             return 0

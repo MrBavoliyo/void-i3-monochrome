@@ -43,8 +43,10 @@ state_add_row() {
     local tmp
     tmp="$(mktemp "${STATE_FILE}.XXXXXX")" || return 1
     if [[ -f "$STATE_FILE" ]]; then
-        # Remove existing rows with the same key/prefix before appending
-        grep -v -F "$row%%$'\t'"* "$STATE_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
+        # Drop an exact duplicate of the row before appending (idempotent
+        # add). List keys (pkg_new, service_link, deployed, backup) keep
+        # their multiple rows — only identical rows collapse.
+        grep -v -x -F "$row" "$STATE_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
     else
         : > "$tmp"
     fi

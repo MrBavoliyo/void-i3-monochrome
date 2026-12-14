@@ -49,7 +49,16 @@ journal_mark_done() {
     local tmp
     tmp="$(mktemp "${JOURNAL_FILE}.XXXXXX")" || return 1
     local found=0
+    # All loop variables must be local: a non-local `t` here clobbered the
+    # caller's target variable (backup rows were written with an empty target).
+    local o t s eb ot otarg bp
     while IFS=$'\t' read -r o t s eb ot otarg bp; do
+        if [[ "$o" == "journal" ]]; then
+            # Pass the schema header through untouched (do not pad it
+            # with empty trailing fields).
+            printf '%s\t%s\n' "$o" "$t" >> "$tmp"
+            continue
+        fi
         if [[ "$o" == "$op" && "$t" == "$target" && "$s" == "planned" && $found -eq 0 ]]; then
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$o" "$t" "done" "$eb" "$ot" "$otarg" "$bp" >> "$tmp"
             found=1
@@ -63,7 +72,7 @@ journal_mark_done() {
 
 # Return planned deploy/service_link targets (target column only).
 journal_planned_targets() {
-    local op target status
+    local op target status rest
     [[ -f "$JOURNAL_FILE" ]] || return 0
     while IFS=$'\t' read -r op target status rest; do
         [[ -z "$op" || -z "$target" ]] && continue

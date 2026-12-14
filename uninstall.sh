@@ -221,14 +221,6 @@ restore_backups() {
             log_dry_cmd "restore $target from $snap"
             continue
         fi
-        if [[ "$skip" == true ]]; then
-            info "skip restore (user-modified: $target)"
-            continue
-        fi
-        if $DRY_RUN; then
-            log_dry_cmd "restore $target from $snap"
-            continue
-        fi
         if [[ -L "$snap" ]]; then
             # symlink snapshot: replace the link itself
             if [[ -e "$target" || -L "$target" ]]; then
