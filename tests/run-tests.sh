@@ -1165,6 +1165,53 @@ done < <(find "$HOME/.dotfiles_backup" -path '*/.config/i3/i3lock.sh' -type f -p
 finish_case
 
 # ---------------------------------------------------------------
+echo "== scenario 61: re-run skips backup of unchanged managed files"
+new_case 61
+# Seed a user-owned .zshrc so it exists before the first install.
+printf 'user custom zshrc\n' > "$HOME/.zshrc"
+
+# Phase A: first install must back up the user's .zshrc.
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; check_rc "$?" 0 "first install exits 0"
+[[ "$OUT" == *"Backed up .zshrc"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] first run backs up user .zshrc"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] first run backs up user .zshrc"; FAILED_TESTS+=("first-run backup"); }
+
+# Phase B: re-run with the file unchanged since deploy must skip it
+# (the skip reads the PREVIOUS manifest, captured before the wipe).
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; check_rc "$?" 0 "second install exits 0"
+[[ "$OUT" == *"skip backup"* && "$OUT" == *".zshrc"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] unchanged managed .zshrc skipped on re-run"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] unchanged managed .zshrc skipped on re-run"; FAILED_TESTS+=("re-run skip"); }
+[[ "$OUT" != *"Backed up .zshrc"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] skipped file not re-copied into a new backup"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] skipped file not re-copied into a new backup"; FAILED_TESTS+=("no re-copy"); }
+
+# Phase C: user modification must be backed up again.
+printf 'modified zshrc\n' > "$HOME/.zshrc"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; check_rc "$?" 0 "third install exits 0"
+[[ "$OUT" == *"Backed up .zshrc"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] modified .zshrc backed up on re-run"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] modified .zshrc backed up on re-run"; FAILED_TESTS+=("modified backup"); }
+NEWBAK="$(ls -t "$HOME/.dotfiles_backup"/*/.zshrc 2>/dev/null | head -1)"
+check_grep "$NEWBAK" "modified zshrc" "newest backup carries the modified content"
+
+# Phase D: mode drift (user chmod) counts as drift — backed up again.
+chmod 644 "$HOME/.zshrc"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; check_rc "$?" 0 "fourth install exits 0"
+[[ "$OUT" == *"Backed up .zshrc"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] mode-changed .zshrc backed up on re-run"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] mode-changed .zshrc backed up on re-run"; FAILED_TESTS+=("mode-drift backup"); }
+
+# Manifest remains valid across all re-runs.
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+validate_manifest >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "manifest valid after repeated re-runs"
+finish_case
+
+# ---------------------------------------------------------------
 echo
 echo "=================================================="
 echo "  RESULTS: $PASS passed, $FAIL failed"

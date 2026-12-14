@@ -35,6 +35,11 @@ CREATED_SERVICE_LINKS=()    # links created this run
 BACKUP_DIR=""
 PREV_NEW_PACKAGES=()          # packages owned as net-new in the previous complete install
 PREV_PREEXISTING_PACKAGES=() # packages owned as pre-existing in the previous complete install
+# Previous manifest's deployed-file fingerprints, captured by
+# begin_transaction BEFORE it wipes STATE_FILE, so backup_existing can
+# skip re-backing-up files that are already project-managed and unchanged.
+declare -A PREV_DEPLOYED_HASHES  # path -> sha256 recorded at last write_state
+declare -A PREV_DEPLOYED_MODES   # path -> mode recorded at last write_state ("" = legacy row)
 
 # ---------- Logging ----------
 do_log() {
@@ -541,28 +546,38 @@ backup_existing() {
     for t in "$@"; do
         [[ -n "$t" ]] || continue
         [[ -e "$t" || -L "$t" ]] || continue
-        # skip if this target is already recorded as project-managed and unchanged
-        local recorded_hash=""
-        if [[ -f "$STATE_FILE" ]]; then
-            local line
-            line="$(awk -F'\t' -v p="$t" '$1=="deployed" && $2==p {print $3; exit}' "$STATE_FILE" 2>/dev/null)"
-            [[ -n "$line" ]] && recorded_hash="$line"
-        fi
+        # skip if this target is already recorded as project-managed and
+        # unchanged. The previous manifest's rows were captured by
+        # begin_transaction BEFORE it wiped STATE_FILE, so the comparison
+        # survives re-runs. Directory targets are never skipped (the
+        # manifest records only files), so they are always re-copied.
+        local recorded_hash="${PREV_DEPLOYED_HASHES[$t]:-}"
         if [[ -n "$recorded_hash" ]] && [[ -f "$t" && ! -L "$t" ]]; then
-            local cur
+            local cur cur_mode
             cur="$(hash_file "$t")"
             if [[ "$cur" == "$recorded_hash" ]]; then
-                info "skip backup (already project-managed and unchanged): ${t#"$HOME"/}"
-                continue
+                # Empty recorded mode = legacy 3-field row: content-only
+                # comparison. Otherwise a mode change counts as user drift.
+                cur_mode="$(file_mode "$t")"
+                if [[ -z "${PREV_DEPLOYED_MODES[$t]:-}" || "$cur_mode" == "${PREV_DEPLOYED_MODES[$t]}" ]]; then
+                    info "skip backup (already project-managed and unchanged): ${t#"$HOME"/}"
+                    continue
+                fi
             fi
         fi
         targets+=("$t")
     done
 
     if [[ ${#targets[@]} -eq 0 ]]; then
-        info "Nothing to back up (existing targets are project-managed)"
+        info "Nothing to back up (existing targets are project-managed and unchanged)"
+        # main pre-created BACKUP_DIR; remove it when nothing was backed up
+        # so re-runs do not accumulate empty backup directories.
+        if [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]]; then
+            rmdir -- "$BACKUP_DIR" 2>/dev/null && BACKUP_DIR="" || true
+        fi
         return 0
     fi
+    info "Backing up ${#targets[@]} existing item(s) to $BACKUP_DIR"
     if $DRY_RUN; then
         for t in "${targets[@]}"; do log_dry "backup ${t#"$HOME"/}"; done
         return 0
@@ -1096,10 +1111,20 @@ begin_transaction() {
         PREV_BACKUP_DIR="$(state_backup_dir 2>/dev/null || true)"
         PREV_BACKUP_HISTORY="$(state_backup_history 2>/dev/null || true)"
         # capture previous package ownership so it survives upgrades
+        local line d_path d_hash d_mode
         while IFS= read -r line; do
             case "$line" in
                 pkg_new$'	'*) PREV_NEW_PACKAGES+=("${line#*$'	'}") ;;
                 pkg_preexisted$'	'*) PREV_PREEXISTING_PACKAGES+=("${line#*$'	'}") ;;
+                deployed$'	'*)
+                    # Capture deployed-file fingerprints before the wipe so
+                    # backup_existing can skip unchanged managed files.
+                    # Legacy 3-field rows leave d_mode empty (content-only compare).
+                    d_path="${line#deployed$'	'}"
+                    IFS=$'	' read -r d_path d_hash d_mode <<< "$d_path"
+                    PREV_DEPLOYED_HASHES["$d_path"]="${d_hash:-}"
+                    PREV_DEPLOYED_MODES["$d_path"]="${d_mode:-}"
+                    ;;
             esac
         done < "$STATE_FILE"
     else
@@ -1107,6 +1132,8 @@ begin_transaction() {
         PREV_BACKUP_HISTORY=""
         PREV_NEW_PACKAGES=()
         PREV_PREEXISTING_PACKAGES=()
+        PREV_DEPLOYED_HASHES=()
+        PREV_DEPLOYED_MODES=()
     fi
     rm -f "$STATE_FILE"
     state_set version 2
@@ -1271,7 +1298,6 @@ main() {
 
     if [[ ${#to_backup[@]} -gt 0 ]]; then
         BACKUP_DIR="$(unique_backup_dir)"
-        info "Backing up ${#to_backup[@]} existing item(s) to $BACKUP_DIR"
         backup_existing "${to_backup[@]}" || { FAILED+=("backup"); }
     else
         info "No existing configs to back up"
