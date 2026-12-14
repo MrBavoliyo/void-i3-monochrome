@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  24-scenario test suite — temp HOME, mocked commands
+#  54-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -795,6 +795,92 @@ if [[ "$N" == 2 ]]; then
     PASS=$((PASS+1)); echo "[PASS] distinct list rows preserved"
 else
     FAIL=$((FAIL+1)); echo "[FAIL] list rows: $N"; FAILED_TESTS+=("dedup list")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 52: backup row records the real snapshot path (7th field)"
+new_case 52
+mkdir -p "$HOME/.config/i3"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "install over pre-existing config exits 0"
+JOURNAL="$HOME/.local/state/void-i3-monochrome/transaction.tsv"
+BP="$(awk -F'\t' '$1=="backup" {print $7; exit}' "$JOURNAL")"
+if [[ -n "$BP" && -e "$BP" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] backup row 7th field is a real snapshot path"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] backup row backup_path='$BP'"; FAILED_TESTS+=("backup path recorded")
+fi
+if [[ -n "$BP" ]] && grep -qF 'user i3 config' "$BP/config" 2>/dev/null; then
+    PASS=$((PASS+1)); echo "[PASS] snapshot holds the original user content"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] snapshot does not hold original content"; FAILED_TESTS+=("snapshot content")
+fi
+# journal_mark_done rewrites the row after the backup succeeds; with an
+# empty original_target (file/dir, not symlink) a tab-collapsing read
+# would shift backup_path into field 6. Fields must stay aligned.
+NF="$(awk -F'\t' '$1=="backup" {print NF; exit}' "$JOURNAL")"
+OTARGET="$(awk -F'\t' '$1=="backup" {print $6; exit}' "$JOURNAL")"
+if [[ "$NF" == 7 && "$OTARGET" == "" && -n "$BP" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] done row keeps empty original_target, path stays in 7th field"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] backup row fields misaligned: nf=$NF otarget='$OTARGET' bp='$BP'"; FAILED_TESTS+=("no field shift on mark-done")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 53: interrupted transaction recovers via journal backup row"
+new_case 53
+mkdir -p "$HOME/.config/i3"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "first install exits 0"
+SDIR="$HOME/.local/state/void-i3-monochrome"
+JOURNAL="$SDIR/transaction.tsv"
+MANIFEST="$SDIR/manifest.tsv"
+# Simulate a crash mid-transaction: the manifest says in-progress and
+# the deployed config is now the repo one; the journal backup row is
+# the only evidence of the user's original config.
+sed -i $'s/^transaction_state\t.*/transaction_state\tin-progress/' "$MANIFEST"
+printf 'repo i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "--recover exits 0"
+if [[ "$(cat "$HOME/.config/i3/config")" == "user i3 config" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] original user config restored exactly"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] config after recover: $(cat "$HOME/.config/i3/config")"; FAILED_TESTS+=("recover restores original")
+fi
+check_file_exists "$JOURNAL" "journal preserved as evidence after recovery"
+check_file_exists "$MANIFEST" "manifest preserved as evidence after recovery"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 54: state_remove_row_matching compares fields exactly"
+new_case 54
+mkdir -p "$HOME/.local/state/void-i3-monochrome"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+printf 'deployed\t/home/user/config\tsha1\n' > "$STATE_FILE"
+printf 'deployed\t/home/user/config.backup\tsha2\n' >> "$STATE_FILE"
+printf 'pkg_new\ti3\n' >> "$STATE_FILE"
+state_remove_row_matching deployed /home/user/config
+if ! grep -qF $'deployed\t/home/user/config\tsha1' "$STATE_FILE"; then
+    PASS=$((PASS+1)); echo "[PASS] exact row removed"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] exact row still present"; FAILED_TESTS+=("exact row removed")
+fi
+if grep -qF $'deployed\t/home/user/config.backup\tsha2' "$STATE_FILE"; then
+    PASS=$((PASS+1)); echo "[PASS] same-prefix row kept with all columns"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] same-prefix row lost or altered"; FAILED_TESTS+=("same-prefix row kept")
+fi
+if grep -qF $'pkg_new\ti3' "$STATE_FILE"; then
+    PASS=$((PASS+1)); echo "[PASS] other-key row untouched"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] pkg_new row lost"; FAILED_TESTS+=("other keys kept")
 fi
 finish_case
 

@@ -274,9 +274,16 @@ recover_interrupted_transaction() {
 
     local restored=0 removed=0 skipped=0
     local op target status existed otype otarget bp
+    local line
 
     # First pass: recover "done" deployments (operations that completed).
-    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+    # journal_split_row keeps empty fields exact; an IFS=read would
+    # collapse them and shift backup_path into the wrong slot.
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        journal_split_row "$line"
+        op="${JOURNAL_FIELDS[0]}"; target="${JOURNAL_FIELDS[1]}"; status="${JOURNAL_FIELDS[2]}"
+        existed="${JOURNAL_FIELDS[3]}"; otype="${JOURNAL_FIELDS[4]}"; otarget="${JOURNAL_FIELDS[5]}"; bp="${JOURNAL_FIELDS[6]}"
         [[ -z "$op" || -z "$target" || -z "$status" ]] && continue
         [[ "$op" == "journal" ]] && continue
         [[ "$op" != "deploy" ]] && continue
@@ -333,7 +340,11 @@ recover_interrupted_transaction() {
     done < "$JOURNAL_FILE"
 
     # Second pass: recover service links.
-    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        journal_split_row "$line"
+        op="${JOURNAL_FIELDS[0]}"; target="${JOURNAL_FIELDS[1]}"; status="${JOURNAL_FIELDS[2]}"
+        existed="${JOURNAL_FIELDS[3]}"; otype="${JOURNAL_FIELDS[4]}"; otarget="${JOURNAL_FIELDS[5]}"; bp="${JOURNAL_FIELDS[6]}"
         [[ -z "$op" || -z "$target" || -z "$status" ]] && continue
         [[ "$op" == "journal" ]] && continue
         [[ "$op" != "service_link" ]] && continue
@@ -373,7 +384,11 @@ recover_interrupted_transaction() {
     done < "$JOURNAL_FILE"
 
     # Third pass: restore backups (done backup rows).
-    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        journal_split_row "$line"
+        op="${JOURNAL_FIELDS[0]}"; target="${JOURNAL_FIELDS[1]}"; status="${JOURNAL_FIELDS[2]}"
+        existed="${JOURNAL_FIELDS[3]}"; otype="${JOURNAL_FIELDS[4]}"; otarget="${JOURNAL_FIELDS[5]}"; bp="${JOURNAL_FIELDS[6]}"
         [[ -z "$op" || -z "$target" ]] && continue
         [[ "$op" == "journal" ]] && continue
         [[ "$op" != "backup" ]] && continue
@@ -557,7 +572,7 @@ backup_existing() {
         # capture original state of the source before backing it up
         local existed otype otarget
         read -r existed otype otarget < <(journal_capture_original_state "$t")
-        journal_add backup "$t" planned "$existed" "$otype" "$otarget" ""
+        journal_add backup "$t" planned "$existed" "$otype" "$otarget" "$BACKUP_DIR/$rel"
         if ! cp -a "$t" "$BACKUP_DIR/$rel"; then
             error "backup copy failed: $t -> $BACKUP_DIR/$rel"
             return 1
@@ -566,7 +581,7 @@ backup_existing() {
             error "backup verification failed for $t (copy incomplete or altered)"
             return 1
         fi
-        journal_mark_done backup "$t" "$BACKUP_DIR/$rel"
+        journal_mark_done backup "$t"
         BACKED_UP_PATHS+=("$rel")
         success "Backed up $rel -> $BACKUP_DIR/$rel"
         # record the backup target so the uninstaller can restore it

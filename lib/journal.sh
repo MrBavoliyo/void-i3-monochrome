@@ -16,6 +16,30 @@
 
 JOURNAL_SCHEMA="v2"
 
+# Global array filled by journal_split_row: the 7 fields of one journal
+# row (op target status existed_before original_type original_target
+# backup_path). Short rows leave trailing entries empty.
+declare -a JOURNAL_FIELDS=("" "" "" "" "" "" "")
+
+# Split one journal row into JOURNAL_FIELDS[0..6] exactly, by position.
+# `IFS=$'\t' read -r` collapses runs of tabs (tab is an IFS whitespace
+# character), so an empty middle field — e.g. an empty original_target —
+# shifts the trailing backup_path into the wrong slot. This splitter uses
+# parameter expansion, which honours empty fields. Returns the index of
+# the last field assigned.
+journal_split_row() {
+    local rest="$1" field i=0
+    JOURNAL_FIELDS=("" "" "" "" "" "" "")
+    while [[ "$rest" == *$'\t'* ]]; do
+        field="${rest%%$'\t'*}"
+        JOURNAL_FIELDS[$i]="$field"
+        rest="${rest#*$'\t'}"
+        i=$((i+1))
+    done
+    JOURNAL_FIELDS[$i]="$rest"
+    return "$i"
+}
+
 # Initialize a fresh journal with schema header.
 journal_init() {
     local dir
@@ -49,21 +73,25 @@ journal_mark_done() {
     local tmp
     tmp="$(mktemp "${JOURNAL_FILE}.XXXXXX")" || return 1
     local found=0
-    # All loop variables must be local: a non-local `t` here clobbered the
-    # caller's target variable (backup rows were written with an empty target).
-    local o t s eb ot otarg bp
-    while IFS=$'\t' read -r o t s eb ot otarg bp; do
-        if [[ "$o" == "journal" ]]; then
+    # Rows are split exactly with journal_split_row: an IFS=read would
+    # collapse the empty original_target field and shift backup_path.
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        journal_split_row "$line"
+        if [[ "${JOURNAL_FIELDS[0]}" == "journal" ]]; then
             # Pass the schema header through untouched (do not pad it
             # with empty trailing fields).
-            printf '%s\t%s\n' "$o" "$t" >> "$tmp"
+            printf '%s\n' "$line" >> "$tmp"
             continue
         fi
-        if [[ "$o" == "$op" && "$t" == "$target" && "$s" == "planned" && $found -eq 0 ]]; then
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$o" "$t" "done" "$eb" "$ot" "$otarg" "$bp" >> "$tmp"
+        if [[ "${JOURNAL_FIELDS[0]}" == "$op" && "${JOURNAL_FIELDS[1]}" == "$target" && "${JOURNAL_FIELDS[2]}" == "planned" && $found -eq 0 ]]; then
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+                "${JOURNAL_FIELDS[0]}" "${JOURNAL_FIELDS[1]}" "done" \
+                "${JOURNAL_FIELDS[3]}" "${JOURNAL_FIELDS[4]}" "${JOURNAL_FIELDS[5]}" "${JOURNAL_FIELDS[6]}" >> "$tmp"
             found=1
         else
-            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$o" "$t" "$s" "$eb" "$ot" "$otarg" "$bp" >> "$tmp"
+            printf '%s\n' "$line" >> "$tmp"
         fi
     done < "$JOURNAL_FILE"
     mv "$tmp" "$JOURNAL_FILE" && chmod 600 "$JOURNAL_FILE"
@@ -121,7 +149,7 @@ journal_validate() {
     [[ -f "$JOURNAL_FILE" ]] || { echo "journal missing: $JOURNAL_FILE" >&2; return 1; }
     [[ -r "$JOURNAL_FILE" ]] || { echo "journal not readable: $JOURNAL_FILE" >&2; return 1; }
 
-    local op target status existed otype otarget bp
+    local op target status existed otype
     local seen_header=0
     local mode=""
     if declare -F state_get >/dev/null; then
@@ -130,7 +158,12 @@ journal_validate() {
     local vflag=""
     [[ "$mode" == "symlink" ]] && vflag="allow-external-symlink"
 
-    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+    local line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        journal_split_row "$line"
+        op="${JOURNAL_FIELDS[0]}"; target="${JOURNAL_FIELDS[1]}"; status="${JOURNAL_FIELDS[2]}"
+        existed="${JOURNAL_FIELDS[3]}"; otype="${JOURNAL_FIELDS[4]}"
         [[ -z "$op" && -z "$target" && -z "$status" ]] && continue
         # Schema header line
         if [[ "$op" == "journal" && "$target" == "v2" ]]; then
