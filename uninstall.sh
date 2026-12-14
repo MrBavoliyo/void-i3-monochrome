@@ -157,6 +157,25 @@ process_deployed() {
 }
 
 # ----- Backup restore ------------------------------------------
+# True when two entries differ: symlink targets, file contents, or —
+# recursively — directory contents. Used to keep user work that changed
+# after the backup was taken.
+entries_differ() {
+    local a="$1" b="$2"
+    if [[ -L "$a" || -L "$b" ]]; then
+        [[ -L "$a" && -L "$b" ]] || return 0
+        [[ "$(readlink -- "$a")" == "$(readlink -- "$b")" ]] && return 1
+        return 0
+    fi
+    if [[ -d "$a" || -d "$b" ]]; then
+        [[ -d "$a" && -d "$b" ]] || return 0
+        diff -rq -- "$a" "$b" >/dev/null 2>&1 && return 1
+        return 0
+    fi
+    cmp -s -- "$a" "$b" && return 1
+    return 0
+}
+
 # Restore the most recent user-owned snapshot for each recorded backup
 # target. User-modified (kept) files are never overwritten.
 restore_backups() {
@@ -198,20 +217,12 @@ restore_backups() {
             warn "backup snapshot dir invalid: $d — skipping"
             continue
         fi
-        # never overwrite a currently user-modified file or a file under a
-        # directory that contains user-modified files
-        local skip=false k
-        if grep -qF -x "$target" <<< "$KEPT_FILES"; then
+        # never overwrite a currently user-modified file. Directory
+        # snapshots are restored entry-by-entry below, so untouched
+        # siblings are still restored even when a sibling is kept.
+        local skip=false
+        if grep -qxF "$target" <<< "$KEPT_FILES"; then
             skip=true
-        fi
-        if [[ "$skip" == false ]]; then
-            for k in $KEPT_FILES; do
-                [[ -n "$k" ]] || continue
-                if [[ "$k" == "$target"/* ]]; then
-                    skip=true
-                    break
-                fi
-            done
         fi
         if [[ "$skip" == true ]]; then
             info "skip restore (user-modified: $target)"
@@ -239,18 +250,22 @@ restore_backups() {
             success "restored $target (file)"
         elif [[ -d "$snap" ]]; then
             # directory snapshot: restore entry-by-entry, preserving
-            # user-created entries that are not in the backup.
+            # user-created entries that are not in the backup, and keeping
+            # entries the user changed since the backup in place.
             mkdir -p "$target"
-            local entry
+            local entry name tentry
             while IFS= read -r -d '' entry; do
-                local name="${entry#"$snap"/}"
-                local tentry="$target/$name"
+                name="${entry#"$snap"/}"
+                tentry="$target/$name"
                 if [[ -e "$tentry" || -L "$tentry" ]]; then
+                    if entries_differ "$entry" "$tentry"; then
+                        info "skip restore (modified since backup: $tentry)"
+                        continue
+                    fi
                     rm -rf "$tentry"
                 fi
                 if ! cp -a "$entry" "$tentry"; then
                     warn "failed to restore $tentry"
-                    continue
                 fi
             done < <(find "$snap" -mindepth 1 -maxdepth 1 -print0 | sort -z)
             success "restored $target (directory, entry-level)"
@@ -349,7 +364,11 @@ main() {
     # manifest cleanup (skip when kept files remain)
     if [[ -n "$KEPT_FILES" ]]; then
         warn "Some files were preserved (user-modified) — keeping the state manifest."
-        echo "$KEPT_FILES" | while IFS= read -r f; do [[ -n "$f" ]] && info "preserved: $f"; done
+        local f
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            info "preserved: $f"
+        done <<< "$KEPT_FILES"
     elif ! $DRY_RUN; then
         rm -f "$STATE_FILE"
         info "state manifest removed"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  56-scenario test suite — temp HOME, mocked commands
+#  57-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -975,6 +975,26 @@ if [[ -L "$HOME/.config/i3/config" && "$(readlink -- "$HOME/.config/i3/config")"
 else
     FAIL=$((FAIL+1)); echo "[FAIL] config after recover: $(ls -l "$HOME/.config/i3/config" 2>&1)"; FAILED_TESTS+=("dangling symlink restore")
 fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 57: directory restore keeps modified files AND restores untouched siblings"
+new_case 57
+mkdir -p "$HOME/.config/polybar/themes"
+printf 'old-config\n' > "$HOME/.config/polybar/config.ini"
+printf 'old-launch\n' > "$HOME/.config/polybar/launch.sh"
+printf 'old-theme\n' > "$HOME/.config/polybar/themes/user.ini"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "install over pre-existing polybar dir succeeds"
+# user modifies files after install: one deployed, one user-created nested
+printf 'user-modified\n' > "$HOME/.config/polybar/config.ini"
+printf 'user-theme-modified\n' > "$HOME/.config/polybar/themes/user.ini"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "uninstall exits 0"
+check_file_exists "$HOME/.config/polybar" "polybar dir survives uninstall"
+check_grep "$HOME/.config/polybar/config.ini" "user-modified" "modified config.ini preserved in place"
+check_grep "$HOME/.config/polybar/launch.sh" "old-launch" "untouched launch.sh restored from backup"
+check_grep "$HOME/.config/polybar/themes/user.ini" "user-theme-modified" "modified nested themes/user.ini not clobbered"
 finish_case
 
 # ---------------------------------------------------------------
