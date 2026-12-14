@@ -250,82 +250,148 @@ detect_incomplete_transaction() {
 
 recover_interrupted_transaction() {
     info "Recovering interrupted transaction ..."
-    if ! journal_validate; then
-        echo "Transaction journal is invalid — refusing recovery." >&2
+
+    # The journal is the authoritative source for crash recovery.
+    # Without it we cannot determine what was changed, so we fail closed.
+    if [[ ! -f "$JOURNAL_FILE" ]]; then
+        error "No transaction journal found at $JOURNAL_FILE"
+        error "Refusing destructive recovery without a journal."
         return 1
     fi
-    local backup_dir
-    backup_dir="$(state_get backup_dir 2>/dev/null || true)"
-    # remove files recorded as deployed in the incomplete transaction
-    local path
-    while IFS= read -r line; do
-        [[ "$line" == deployed$'\t'* || "$line" == deployed_link$'\t'* ]] || continue
-        path="$(printf '%s' "$line" | cut -f2)"
-        [[ -z "$path" ]] && continue
-        if [[ -e "$path" || -L "$path" ]]; then
-            rm -rf "$path"
-            info "removed partial deployment: $path"
-        fi
-    done < "$STATE_FILE"
-    # remove any targets whose operation was planned but never completed
-    local jt
-    while IFS= read -r jt; do
-        [[ -z "$jt" ]] && continue
-        if [[ -e "$jt" || -L "$jt" ]]; then
-            rm -rf "$jt"
-            info "removed partial deployment (journal): $jt"
-        fi
-    done < <(journal_planned_targets)
-    # restore original backups (only when a backup dir was recorded)
-    local restored=0
-    local have_backup=false
-    [[ -n "$backup_dir" && -d "$backup_dir" ]] && have_backup=true
-    if [[ "$have_backup" == false ]]; then
-        warn "Interrupted transaction has no recorded backup — partial deploys removed only."
+
+    if ! journal_validate; then
+        error "Transaction journal is invalid — refusing recovery."
+        journal_validate 2>&1 | sed 's/^/    /' >&2 || true
+        error "Preserve the journal and backups for manual inspection."
+        return 1
     fi
-    if [[ "$have_backup" == true ]]; then
-        # restore each recorded backup target from the most recent snapshot
-        local -a targets=()
-        while IFS= read -r p; do
-            [[ -n "$p" ]] && targets+=("$p")
-        done < <(state_list backup)
-        local target rel d snap i
-        local hist
-        hist="$(state_backup_history 2>/dev/null || true)"
-        local -a dirs=()
-        if [[ -n "$hist" ]]; then
-            IFS=';' read -r -a dirs <<< "$hist"
-        fi
-        for target in "${targets[@]}"; do
-            snap=""
-            rel="${target#"$HOME"/}"
-            for ((i=${#dirs[@]}-1; i>=0; i--)); do
-                d="${dirs[i]}"
-                if [[ -e "$d/$rel" || -L "$d/$rel" ]]; then
-                    snap="$d/$rel"
-                    break
+
+    # Validate the manifest if present (informational; journal takes priority).
+    if [[ -f "$STATE_FILE" ]] && ! validate_manifest >/dev/null 2>&1; then
+        warn "State manifest is invalid — recovery will proceed using journal only."
+    fi
+
+    local restored=0 removed=0 skipped=0
+    local op target status existed otype otarget bp
+
+    # First pass: recover "done" deployments (operations that completed).
+    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+        [[ -z "$op" || -z "$target" || -z "$status" ]] && continue
+        [[ "$op" == "journal" ]] && continue
+        [[ "$op" != "deploy" ]] && continue
+
+        case "$status" in
+            done)
+                if [[ "$existed" == "yes" && -n "$bp" && -e "$bp" ]]; then
+                    # The target existed before the transaction and we have a backup.
+                    if restore_backup_entry "$bp" "$target"; then
+                        restored=$((restored+1))
+                        info "restored original: $target"
+                    else
+                        skipped=$((skipped+1))
+                        warn "could not restore original: $target"
+                    fi
+                elif [[ "$existed" == "no" && ( -e "$target" || -L "$target" ) ]]; then
+                    # The installer created this path; it did not exist before.
+                    if ! $DRY_RUN; then
+                        rm -rf "$target"
+                    fi
+                    removed=$((removed+1))
+                    info "removed installer-created: $target"
+                elif [[ "$existed" == "unknown" ]]; then
+                    skipped=$((skipped+1))
+                    warn "original state of $target unknown — leaving in place"
                 fi
-            done
-            if [[ -z "$snap" ]]; then
-                warn "no backup snapshot found for $target"
-                continue
-            fi
-            rm -rf "$target"
-            cp -a "$snap" "$target"
+                ;;
+            planned)
+                # The operation may or may not have executed. Inspect the disk.
+                if [[ -e "$target" || -L "$target" ]]; then
+                    if [[ "$existed" == "yes" && -n "$bp" && -e "$bp" ]]; then
+                        if restore_backup_entry "$bp" "$target"; then
+                            restored=$((restored+1))
+                            info "restored original (planned): $target"
+                        else
+                            skipped=$((skipped+1))
+                            warn "could not restore (planned): $target"
+                        fi
+                    elif [[ "$existed" == "no" ]]; then
+                        # Likely created by a partially-executed deployment.
+                        if ! $DRY_RUN; then
+                            rm -rf "$target"
+                        fi
+                        removed=$((removed+1))
+                        info "removed partially deployed: $target"
+                    else
+                        skipped=$((skipped+1))
+                        warn "uncertain state of $target — leaving in place"
+                    fi
+                fi
+                # If the path is absent, nothing to recover.
+                ;;
+        esac
+    done < "$JOURNAL_FILE"
+
+    # Second pass: recover service links.
+    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+        [[ -z "$op" || -z "$target" || -z "$status" ]] && continue
+        [[ "$op" == "journal" ]] && continue
+        [[ "$op" != "service_link" ]] && continue
+
+        local expected="/etc/sv/${target##*/}"
+        local rt
+        rt="$(readlink -- "$target" 2>/dev/null || true)"
+
+        case "$status" in
+            done)
+                if [[ "$existed" == "no" && -L "$target" && "$rt" == "$expected" ]]; then
+                    if ! $DRY_RUN; then
+                        if ! sudo rm -f "$target" 2>/dev/null; then
+                            error "cannot remove service link $target — privilege required"
+                            skipped=$((skipped+1))
+                            continue
+                        fi
+                    fi
+                    removed=$((removed+1))
+                    info "removed service link: $target"
+                fi
+                ;;
+            planned)
+                if [[ -L "$target" && "$rt" == "$expected" && "$existed" == "no" ]]; then
+                    if ! $DRY_RUN; then
+                        if ! sudo rm -f "$target" 2>/dev/null; then
+                            error "cannot remove service link $target — privilege required"
+                            skipped=$((skipped+1))
+                            continue
+                        fi
+                    fi
+                    removed=$((removed+1))
+                    info "removed service link (planned): $target"
+                fi
+                ;;
+        esac
+    done < "$JOURNAL_FILE"
+
+    # Third pass: restore backups (done backup rows).
+    while IFS=$'\t' read -r op target status existed otype otarget bp; do
+        [[ -z "$op" || -z "$target" ]] && continue
+        [[ "$op" == "journal" ]] && continue
+        [[ "$op" != "backup" ]] && continue
+        [[ "$status" != "done" ]] && continue
+        [[ -z "$bp" || ! -e "$bp" ]] && continue
+
+        if restore_backup_entry "$bp" "$target"; then
             restored=$((restored+1))
-            info "restored: $target"
-        done
-    fi
-    # remove service links recorded as created
-    local link
-    while IFS= read -r link; do
-        [[ -z "$link" ]] && continue
-        if [[ -L "$link" ]]; then
-            sudo rm -f "$link" 2>/dev/null || rm -f "$link" 2>/dev/null || warn "could not remove service link: $link"
+            info "restored backup: $target"
+        else
+            skipped=$((skipped+1))
+            warn "could not restore backup: $target"
         fi
-    done < <(state_list service_link)
-    rm -f "$STATE_FILE"
-    success "Recovery complete — original configuration restored ($restored file(s))."
+    done < "$JOURNAL_FILE"
+
+    # Do not delete the journal or manifest until recovery is verified.
+    # They remain as evidence for manual inspection if needed.
+    success "Recovery complete — restored $restored, removed $removed, skipped $skipped."
+    warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE backup=$BACKUP_DIR"
     return 0
 }
 
@@ -410,6 +476,38 @@ unique_backup_dir() {
     printf '%s\n' "$dir"
 }
 
+# Print a deterministic, content-structural signature of a directory tree.
+# Captures entry types and symlink targets (not file contents).
+tree_signature() {
+    local dir="$1"
+    (cd "$dir" 2>/dev/null && find . -mindepth 1 -printf '%P\t%y\t%l\n' | sort)
+}
+
+# Verify that a backup copy preserves the source: type, symlink target,
+# directory structure, and (for regular files) the sha256 content.
+backup_copy_verified() {
+    local src="$1" dst="$2"
+    if [[ -L "$src" ]]; then
+        [[ -L "$dst" ]] || return 1
+        [[ "$(readlink -- "$src" 2>/dev/null || true)" == "$(readlink -- "$dst" 2>/dev/null || true)" ]]
+        return $?
+    fi
+    if [[ -d "$src" ]]; then
+        [[ -d "$dst" ]] || return 1
+        [[ "$(tree_signature "$src")" == "$(tree_signature "$dst")" ]]
+        return $?
+    fi
+    if [[ -f "$src" ]]; then
+        [[ -f "$dst" && ! -L "$dst" ]] || return 1
+        local h1 h2
+        h1="$(hash_file "$src")"
+        h2="$(hash_file "$dst")"
+        [[ -n "$h1" && -n "$h2" && "$h1" == "$h2" ]]
+        return $?
+    fi
+    return 1
+}
+
 # Back up only genuinely user-owned pre-existing targets.
 # Skips files whose recorded hash matches current content (already project-managed).
 backup_existing() {
@@ -444,19 +542,36 @@ backup_existing() {
         for t in "${targets[@]}"; do log_dry "backup ${t#"$HOME"/}"; done
         return 0
     fi
-    mkdir -p "$BACKUP_DIR"
+    if ! mkdir -p "$BACKUP_DIR"; then
+        error "failed to create backup dir: $BACKUP_DIR"
+        return 1
+    fi
     local t rel
     for t in "${targets[@]}"; do
         rel="${t#"$HOME"/}"
-        mkdir -p "$BACKUP_DIR/$(dirname -- "$rel")"
-        journal_add backup "$t" planned
-        cp -a "$t" "$BACKUP_DIR/$rel"
-        journal_add backup "$t" "done";
+        if ! mkdir -p "$BACKUP_DIR/$(dirname -- "$rel")"; then
+            error "failed to create backup parent directory for $t"
+            return 1
+        fi
+        # capture original state of the source before backing it up
+        local existed otype otarget
+        read -r existed otype otarget < <(journal_capture_original_state "$t")
+        journal_add backup "$t" planned "$existed" "$otype" "$otarget" ""
+        if ! cp -a "$t" "$BACKUP_DIR/$rel"; then
+            error "backup copy failed: $t -> $BACKUP_DIR/$rel"
+            return 1
+        fi
+        if ! backup_copy_verified "$t" "$BACKUP_DIR/$rel"; then
+            error "backup verification failed for $t (copy incomplete or altered)"
+            return 1
+        fi
+        journal_mark_done backup "$t" "$BACKUP_DIR/$rel"
         BACKED_UP_PATHS+=("$rel")
         success "Backed up $rel -> $BACKUP_DIR/$rel"
         # record the backup target so the uninstaller can restore it
         if ! grep -qF $'^backup\t'"$t" "$STATE_FILE" 2>/dev/null; then
             state_add_row "backup"$'\t'"$t"
+            echo "DEBUG: added backup row for target='$t' rel='$rel'" >&2
         fi
     done
 }
@@ -502,10 +617,19 @@ deploy_copy_tree() {
             error "symlinked parent rejected: $out_dir"
             return 1
         fi
-        mkdir -p "$out_dir"
-        journal_add deploy "$out" planned
-        cp -a "$f" "$out"
-        journal_add deploy "$out" "done";
+        if ! mkdir -p "$out_dir"; then
+            error "failed to create output directory: $out_dir"
+            return 1
+        fi
+        # capture original state of the destination before overwriting
+        local dexisted dtype dtarget
+        read -r dexisted dtype dtarget < <(journal_capture_original_state "$out")
+        journal_add deploy "$out" planned "$dexisted" "$dtype" "$dtarget" ""
+        if ! cp -a "$f" "$out"; then
+            error "deploy copy failed: $f -> $out"
+            return 1
+        fi
+        journal_mark_done deploy "$out"
         DEPLOYED_PATHS+=("$out")
         DEPLOYED_LINK_TARGETS+=("")
     done < <(find "$src" \( -type f -o -type l \) -print0 | sort -z)
@@ -513,11 +637,22 @@ deploy_copy_tree() {
     while IFS= read -r -d '' d; do
         local rel="${d#"$src"/}"
         local out="$dst/$rel"
-        [[ -d "$out" ]] && continue
-        if ! validate_deploy_path "$out" >/dev/null 2>&1; then
-            error "empty dir rejected: $out"; return 1
+        if [[ -d "$out" ]]; then
+            continue
         fi
-        mkdir -p "$out"
+        if ! validate_deploy_path "$out" >/dev/null 2>&1; then
+            error "empty dir rejected: $out"
+            return 1
+        fi
+        if ! mkdir -p "$out"; then
+            error "failed to create directory: $out"
+            return 1
+        fi
+        # capture original state (should be absent for new dirs)
+        local dexisted dtype dtarget
+        read -r dexisted dtype dtarget < <(journal_capture_original_state "$out")
+        journal_add deploy "$out" planned "$dexisted" "$dtype" "$dtarget" ""
+        journal_mark_done deploy "$out"
         DEPLOYED_PATHS+=("$out")
         DEPLOYED_LINK_TARGETS+=("")
     done < <(find "$src" -type d -empty -print0 | sort -z)
@@ -544,26 +679,40 @@ deploy_symlink_tree() {
             error "symlinked parent rejected: $out_dir"
             return 1
         fi
-        mkdir -p "$out_dir"
-        journal_add deploy "$out" planned
-        if [[ -L "$f" ]]; then
-            # preserve source symlink structure: link the repo-local symlink
-            ln -sfn "$f" "$out"
-        else
-            ln -sfn "$f" "$out"
+        if ! mkdir -p "$out_dir"; then
+            error "failed to create output directory: $out_dir"
+            return 1
         fi
-        journal_add deploy "$out" "done";
+        # capture original state of the destination before symlinking
+        local dexisted dtype dtarget
+        read -r dexisted dtype dtarget < <(journal_capture_original_state "$out")
+        journal_add deploy "$out" planned "$dexisted" "$dtype" "$dtarget" ""
+        if ! ln -sfn "$f" "$out"; then
+            error "deploy symlink failed: $f -> $out"
+            return 1
+        fi
+        journal_mark_done deploy "$out"
         DEPLOYED_PATHS+=("$out")
         DEPLOYED_LINK_TARGETS+=("$f")
     done < <(find "$src" \( -type f -o -type l \) -print0 | sort -z)
     while IFS= read -r -d '' d; do
         local rel="${d#"$src"/}"
         local out="$dst/$rel"
-        [[ -d "$out" ]] && continue
-        if ! validate_deploy_path "$out" >/dev/null 2>&1; then
-            error "empty dir rejected: $out"; return 1
+        if [[ -d "$out" ]]; then
+            continue
         fi
-        mkdir -p "$out"
+        if ! validate_deploy_path "$out" >/dev/null 2>&1; then
+            error "empty dir rejected: $out"
+            return 1
+        fi
+        if ! mkdir -p "$out"; then
+            error "failed to create directory: $out"
+            return 1
+        fi
+        local dexisted dtype dtarget
+        read -r dexisted dtype dtarget < <(journal_capture_original_state "$out")
+        journal_add deploy "$out" planned "$dexisted" "$dtype" "$dtarget" ""
+        journal_mark_done deploy "$out"
         DEPLOYED_PATHS+=("$out")
         DEPLOYED_LINK_TARGETS+=("")
     done < <(find "$src" -type d -empty -print0 | sort -z)
@@ -582,7 +731,13 @@ deploy_zsh() {
         rt="$(readlink -- "$zsh_dst" 2>/dev/null || true)"
         if [[ "$rt" == "$zsh_src" ]]; then
             # already deployed as a symlink to the repo payload (idempotent)
+            # Still register it as project-managed so ownership survives.
             info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
+            local existed otype otarget
+            read -r existed otype otarget < <(journal_capture_original_state "$zsh_dst")
+            journal_add deploy "$zsh_dst" done "$existed" "$otype" "$otarget" ""
+            DEPLOYED_PATHS+=("$zsh_dst")
+            DEPLOYED_LINK_TARGETS+=("$zsh_src")
             return 0
         fi
         error "refusing to overwrite existing symlink at $zsh_dst (target: $rt)"
@@ -592,15 +747,24 @@ deploy_zsh() {
         error "zsh target rejected by validation: $zsh_dst"
         return 1
     fi
-    journal_add deploy "$zsh_dst" planned
+    # capture original state before deploying
+    local existed otype otarget
+    read -r existed otype otarget < <(journal_capture_original_state "$zsh_dst")
+    journal_add deploy "$zsh_dst" planned "$existed" "$otype" "$otarget" ""
     if [[ "$MODE" == "symlink" ]]; then
-        ln -sfn "$zsh_src" "$zsh_dst"
+        if ! ln -sfn "$zsh_src" "$zsh_dst"; then
+            error "failed to symlink $zsh_dst -> $zsh_src"
+            return 1
+        fi
         DEPLOYED_LINK_TARGETS+=("$zsh_src")
     else
-        cp -a "$zsh_src" "$zsh_dst"
+        if ! cp -a "$zsh_src" "$zsh_dst"; then
+            error "failed to copy $zsh_src -> $zsh_dst"
+            return 1
+        fi
         DEPLOYED_LINK_TARGETS+=("")
     fi
-    journal_add deploy "$zsh_dst" "done";
+    journal_mark_done deploy "$zsh_dst"
     DEPLOYED_PATHS+=("$zsh_dst")
     success "deployed $zsh_dst"
 }
@@ -625,10 +789,19 @@ export XDG_SESSION_TYPE=x11
 
 # Start a private D-Bus session for the X session.
 exec dbus-run-session -- i3'
-    journal_add deploy "$target" planned
-    printf '%s\n' "$content" > "$target"
-    chmod 755 "$target"
-    journal_add deploy "$target" "done";
+    # capture original state before writing
+    local existed otype otarget
+    read -r existed otype otarget < <(journal_capture_original_state "$target")
+    journal_add deploy "$target" planned "$existed" "$otype" "$otarget" ""
+    if ! printf '%s\n' "$content" > "$target"; then
+        error "failed to write $target"
+        return 1
+    fi
+    if ! chmod 755 "$target"; then
+        error "failed to chmod $target"
+        return 1
+    fi
+    journal_mark_done deploy "$target"
     DEPLOYED_PATHS+=("$target")
     DEPLOYED_LINK_TARGETS+=("")
     success "wrote ~/.xinitrc (exec dbus-run-session -- i3)"
@@ -676,9 +849,12 @@ enable_services() {
             info "$svc already enabled (pre-existing) — preserved"
             continue
         fi
-        journal_add service_link "$dst" planned
+        # capture original state of the service link destination
+        local existed otype otarget
+        read -r existed otype otarget < <(journal_capture_original_state "$dst")
+        journal_add service_link "$dst" planned "$existed" "$otype" "$otarget" ""
         if sudo ln -s "$src" "$dst"; then
-            journal_add service_link "$dst" "done";
+            journal_mark_done service_link "$dst"
             CREATED_SERVICE_LINKS+=("$dst")
             info "enabled $svc"
         else
@@ -699,9 +875,11 @@ enable_services() {
             if $DRY_RUN; then
                 log_dry "enable NetworkManager"
             else
-                journal_add service_link "/var/service/NetworkManager" planned
+                local existed otype otarget
+                read -r existed otype otarget < <(journal_capture_original_state "/var/service/NetworkManager")
+                journal_add service_link "/var/service/NetworkManager" planned "$existed" "$otype" "$otarget" ""
                 if sudo ln -s "$nm_src" /var/service/NetworkManager; then
-                    journal_add service_link "/var/service/NetworkManager" "done"
+                    journal_mark_done service_link "/var/service/NetworkManager"
                     CREATED_SERVICE_LINKS+=("/var/service/NetworkManager")
                     info "enabled NetworkManager"
                 else
@@ -716,18 +894,58 @@ enable_services() {
 }
 
 # ---------- Rollback ----------
+# Restore a backup snapshot to a target path, preserving user-created
+# entries that are not part of the backup. Safe to run multiple times.
+restore_backup_entry() {
+    local snap="$1" target="$2"
+    if [[ -L "$snap" ]]; then
+        if [[ -e "$target" || -L "$target" ]]; then
+            rm -rf "$target"
+        fi
+        mkdir -p "$(dirname -- "$target")"
+        cp -a "$snap" "$target"
+        return 0
+    elif [[ -f "$snap" ]]; then
+        if [[ -e "$target" || -L "$target" ]]; then
+            rm -rf "$target"
+        fi
+        mkdir -p "$(dirname -- "$target")"
+        cp -a "$snap" "$target"
+        return 0
+    elif [[ -d "$snap" ]]; then
+        mkdir -p "$target"
+        local entry
+        while IFS= read -r -d '' entry; do
+            local name="${entry#"$snap"/}"
+            local tentry="$target/$name"
+            if [[ -e "$tentry" || -L "$tentry" ]]; then
+                rm -rf "$tentry"
+            fi
+            if ! cp -a "$entry" "$tentry"; then
+                warn "rollback: failed to restore $tentry"
+                continue
+            fi
+        done < <(find "$snap" -mindepth 1 -maxdepth 1 -print0 | sort -z)
+        return 0
+    else
+        warn "rollback: unknown snapshot type for $snap"
+        return 1
+    fi
+}
+
 rollback() {
     warn "Installation failed — rolling back ..."
-    # restore backups (reverse order)
+    # restore backups (reverse order), entry-level to preserve user data
     local idx rel dst src
     for (( idx=${#BACKED_UP_PATHS[@]}-1; idx>=0; idx-- )); do
         rel="${BACKED_UP_PATHS[$idx]}"
         dst="$HOME/$rel"
         src="$BACKUP_DIR/$rel"
         [[ -e "$src" || -L "$src" ]] || continue
-        rm -rf "$dst"
-        mkdir -p "$(dirname -- "$dst")"
-        cp -a "$src" "$dst"
+        if ! restore_backup_entry "$src" "$dst"; then
+            warn "rollback: failed to restore $rel from $src"
+            continue
+        fi
         info "restored $rel"
     done
     # remove net-new deployed files created this run
@@ -746,8 +964,11 @@ rollback() {
     # undo service links created this run
     for (( idx=${#CREATED_SERVICE_LINKS[@]}-1; idx>=0; idx-- )); do
         if [[ -L "${CREATED_SERVICE_LINKS[$idx]}" ]]; then
-            sudo rm -f "${CREATED_SERVICE_LINKS[$idx]}" 2>/dev/null || rm -f "${CREATED_SERVICE_LINKS[$idx]}" 2>/dev/null || true
-            info "removed service link ${CREATED_SERVICE_LINKS[$idx]}"
+            if ! sudo rm -f "${CREATED_SERVICE_LINKS[$idx]}" 2>/dev/null; then
+                warn "rollback: could not remove service link ${CREATED_SERVICE_LINKS[$idx]} (privilege required)"
+            else
+                info "removed service link ${CREATED_SERVICE_LINKS[$idx]}"
+            fi
         fi
     done
     # mark the transaction failed; keep the manifest for inspection/recovery
@@ -755,6 +976,7 @@ rollback() {
     if [[ -f "$STATE_FILE" ]]; then
         cp -a "$STATE_FILE" "$STATE_DIR/manifest.failed.tsv" 2>/dev/null || true
         state_set transaction_state failed
+        state_set complete no
     fi
     warn "Rollback complete. Original backups preserved under $BACKUP_DIR"
 }
@@ -844,6 +1066,8 @@ begin_transaction() {
     state_set repo_dir "$REPO_DIR"
     state_set version_tag "$VERSION"
     state_set transaction_state in-progress
+    # An in-progress transaction is explicitly incomplete.
+    state_set complete no
     state_set optional_requested "$([ "$WITH_OPTIONAL" = true ] && echo yes || echo no)"
     state_set hardware_requested "$([ "$WITH_HARDWARE" = true ] && echo yes || echo no)"
 }
