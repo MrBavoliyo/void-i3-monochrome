@@ -1066,8 +1066,20 @@ rollback() {
 
 handle_signal() {
     local sig="$1"
+    if [[ -n "${SIGNAL_HANDLED:-}" ]]; then
+        # Second signal (e.g. a second Ctrl-C): stop waiting and exit now;
+        # the first rollback already finished or was interrupted by us.
+        exit 130
+    fi
+    SIGNAL_HANDLED=1
+    if $DRY_RUN; then
+        warn "Interrupted ($sig) — dry run, nothing to roll back."
+        exit 130
+    fi
     warn "Interrupted ($sig) — rolling back ..."
-    $DRY_RUN || rollback 2>/dev/null || true
+    # Do not swallow rollback's stderr: its diagnostics are the only record
+    # of what was restored on an interrupted run.
+    rollback || warn "rollback reported errors (see above)"
     exit 130
 }
 trap 'handle_signal INT' INT

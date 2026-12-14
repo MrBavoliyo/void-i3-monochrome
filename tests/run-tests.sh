@@ -1239,6 +1239,81 @@ OUT="$(run_install --yes --no-verify --allow-non-void --recover 2>&1)"; check_rc
 finish_case
 
 # ---------------------------------------------------------------
+echo "== scenario 63: INT during install rolls back, exits 130, keeps diagnostics"
+new_case 63
+# A non-interactive shell gives background jobs SIG_IGN for SIGINT (POSIX
+# job-control rule), so install.sh's INT trap would never fire when the test
+# backgrounds it. Job control restores the default disposition, letting
+# kill -INT actually reach the trap under test.
+set -m
+mkdir -p "$HOME/.config/i3"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+# Slow xbps-install so the signal reliably lands mid-transaction.
+SLOWBIN="$TEST_ROOT/63slow"
+mkdir -p "$SLOWBIN"
+cat > "$SLOWBIN/xbps-install" <<'STUB'
+#!/usr/bin/env bash
+sleep 2
+exit 0
+STUB
+chmod +x "$SLOWBIN/xbps-install"
+
+# Phase A: single INT — rollback runs, its stderr diagnostics stay visible.
+PATH="$SLOWBIN:$PATH" bash "$REPO_DIR/install.sh" --yes --no-verify --allow-non-void >"$TEST_ROOT/63a.out" 2>&1 &
+APID=$!
+sleep 0.5
+kill -INT "$APID"
+wait "$APID"; rc=$?
+OUT="$(cat "$TEST_ROOT/63a.out")"
+check_rc "$rc" 130 "INT exits 130"
+[[ "$OUT" == *"Interrupted (INT)"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] signal reported"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] signal reported"; FAILED_TESTS+=("signal message"); }
+[[ "$OUT" == *"Rollback complete."* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] rollback stderr diagnostics visible (not swallowed)"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] rollback stderr diagnostics visible (not swallowed)"; FAILED_TESTS+=("rollback stderr"); }
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+[[ -f "$STATE" ]] && grep -q $'^transaction_state\tfailed$' "$STATE" \
+    && { PASS=$((PASS+1)); echo "[PASS] interrupted transaction marked failed"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] interrupted transaction marked failed"; FAILED_TESTS+=("failed state"); }
+
+# Phase B: second Ctrl-C exits at once, no double rollback message.
+PATH="$SLOWBIN:$PATH" bash "$REPO_DIR/install.sh" --yes --no-verify --allow-non-void >"$TEST_ROOT/63b.out" 2>&1 &
+APID=$!
+sleep 0.5
+kill -INT "$APID"; sleep 0.2; kill -INT "$APID"
+wait "$APID"; rc=$?
+check_rc "$rc" 130 "double INT exits 130"
+COUNT="$(grep -c 'Interrupted (INT)' "$TEST_ROOT/63b.out")"
+[[ "$COUNT" -le 1 ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] double signal rolls back at most once (count=$COUNT)"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] double signal rolls back at most once (count=$COUNT)"; FAILED_TESTS+=("double signal"); }
+
+# Phase C: INT during dry run reports, never rolls back.
+# Dry-run skips package installs and the lock; pre-flight df calls are the
+# real external work, so slow df to open a signal window.
+SLOWDF="$TEST_ROOT/63slowdf"
+mkdir -p "$SLOWDF"
+cat > "$SLOWDF/df" <<'STUB'
+#!/usr/bin/env bash
+sleep 1.5
+exec /usr/bin/df "$@"
+STUB
+chmod +x "$SLOWDF/df"
+PATH="$SLOWDF:$PATH" bash "$REPO_DIR/install.sh" --yes --no-verify --allow-non-void --dry-run >"$TEST_ROOT/63c.out" 2>&1 &
+APID=$!
+sleep 0.5
+kill -INT "$APID"
+wait "$APID"; rc=$?
+OUT="$(cat "$TEST_ROOT/63c.out")"
+check_rc "$rc" 130 "dry-run INT exits 130"
+[[ "$OUT" == *"nothing to roll back"* && "$OUT" != *"Rollback complete."* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] dry-run signal skips rollback"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] dry-run signal skips rollback"; FAILED_TESTS+=("dry-run signal"); }
+set +m
+finish_case
+
+# ---------------------------------------------------------------
 echo
 echo "=================================================="
 echo "  RESULTS: $PASS passed, $FAIL failed"
