@@ -414,7 +414,11 @@ recover_interrupted_transaction() {
     # Do not delete the journal or manifest until recovery is verified.
     # They remain as evidence for manual inspection if needed.
     success "Recovery complete — restored $restored, removed $removed, skipped $skipped."
-    warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE backup=$BACKUP_DIR"
+    if [[ -n "$BACKUP_DIR" ]]; then
+        warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE backup=$BACKUP_DIR"
+    else
+        warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE"
+    fi
     return 0
 }
 
@@ -1053,7 +1057,11 @@ rollback() {
         state_set transaction_state failed
         state_set complete no
     fi
-    warn "Rollback complete. Original backups preserved under $BACKUP_DIR"
+    if [[ -n "$BACKUP_DIR" ]]; then
+        warn "Rollback complete. Original backups preserved under $BACKUP_DIR"
+    else
+        warn "Rollback complete."
+    fi
 }
 
 handle_signal() {

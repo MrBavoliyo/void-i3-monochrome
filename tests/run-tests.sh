@@ -1212,6 +1212,33 @@ check_rc "$rc" 0 "manifest valid after repeated re-runs"
 finish_case
 
 # ---------------------------------------------------------------
+echo "== scenario 62: rollback/recovery warnings never dangle on empty backup dir"
+new_case 62
+# Phase A: no existing configs -> BACKUP_DIR stays empty -> plain warning.
+export FORCE_FAIL_PKG="rofi"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; check_rc "$?" 1 "install fails when rofi package fails"
+[[ "$OUT" == *"Rollback complete."* && "$OUT" != *"preserved under "* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] empty-backup rollback warning has no dangling path"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] empty-backup rollback warning has no dangling path"; FAILED_TESTS+=("empty rollback warning"); }
+
+# Phase B: seeded .zshrc -> backup dir exists -> warning names it.
+printf 'keep me\n' > "$HOME/.zshrc"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; check_rc "$?" 1 "seeded install also fails on rofi"
+[[ "$OUT" == *"preserved under $HOME/.dotfiles_backup/"* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] non-empty rollback warning names the backup dir"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] non-empty rollback warning names the backup dir"; FAILED_TESTS+=("named rollback warning"); }
+
+# Phase C: recovery evidence warning likewise never dangles.
+# Force the failed manifest into in-progress so --recover engages.
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+sed -i $'s/^transaction_state\\tfailed/transaction_state\\tin-progress/' "$STATE"
+OUT="$(run_install --yes --no-verify --allow-non-void --recover 2>&1)"; check_rc "$?" 0 "recovery run exits 0"
+[[ "$OUT" == *"Transaction evidence preserved: journal="* && "$OUT" != *"backup="* ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] recovery evidence warning has no dangling backup field"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] recovery evidence warning has no dangling backup field"; FAILED_TESTS+=("evidence warning"); }
+finish_case
+
+# ---------------------------------------------------------------
 echo
 echo "=================================================="
 echo "  RESULTS: $PASS passed, $FAIL failed"
