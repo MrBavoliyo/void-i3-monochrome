@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  60-scenario test suite — temp HOME, mocked commands
+#  64-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -1311,6 +1311,21 @@ check_rc "$rc" 130 "dry-run INT exits 130"
     && { PASS=$((PASS+1)); echo "[PASS] dry-run signal skips rollback"; } \
     || { FAIL=$((FAIL+1)); echo "[FAIL] dry-run signal skips rollback"; FAILED_TESTS+=("dry-run signal"); }
 set +m
+finish_case
+
+echo "== scenario 64: deployed polybar launch.sh keeps its executable mode"
+new_case 64
+# deploy_copy_tree uses cp -a, which preserves the payload's 755 mode; the
+# installer's old "chmod +x launch.sh 2>/dev/null || true" crutch hid the
+# fact and was removed. Pin the behavior here so it cannot regress.
+run_install --yes --no-verify --allow-non-void >"$TEST_ROOT/64.out" 2>&1
+check_rc "$?" 0 "full install exits 0"
+LAUNCH="$HOME/.config/polybar/launch.sh"
+if [[ -f "$LAUNCH" && -x "$LAUNCH" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] deployed launch.sh is executable (cp -a preserved mode)"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] deployed launch.sh is executable"; FAILED_TESTS+=("launch.sh mode")
+fi
 finish_case
 
 # ---------------------------------------------------------------

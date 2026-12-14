@@ -1350,11 +1350,11 @@ main() {
 
     # persist state atomically, then mark complete
     write_state
-    chmod +x "$HOME/.config/polybar/launch.sh" 2>/dev/null || true
+    # No chmod for launch.sh here: deploy_copy_tree uses cp -a, which
+    # preserves the payload's 755 mode. A chmod +x with 2>/dev/null || true
+    # used to live here and silently hid missing-file bugs.
 
     success "Setup complete."
-    # polybar launch script already exists; no need to chmod silently.
-    # (The 2>/dev/null || true was hiding a missing-file bug).
     cache_clean_prompt
     print_first_steps
     info "Log out and log back in (or run 'exec i3') to start the new session."
