@@ -1434,6 +1434,108 @@ PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
 finish_case
 
 # ---------------------------------------------------------------
+# polybar launch.sh stub: record the env polybar would inherit and the
+# argv it received, so detection results are observable.
+polybar_env_stub() {
+    cat > "$TEST_BIN/polybar" <<'STUB'
+#!/usr/bin/env bash
+{
+    printf 'ARGS: %s\n' "$*"
+    printf 'ENV: battery=%s adapter=%s net=%s right=%s\n' \
+        "${BATTERY_NAME:-}" "${ADAPTER_NAME:-}" "${NET_IFACE:-}" "${RIGHT_MODULES:-}"
+} >> "$HOME/.cache/polybar-calls.log"
+exit 0
+STUB
+    chmod +x "$TEST_BIN/polybar"
+}
+
+polybar_last_env() { tail -1 "$HOME/.cache/polybar-calls.log" 2>/dev/null || true; }
+
+# ---------------------------------------------------------------
+echo "== scenario 69: polybar launch.sh detects battery and adapter"
+new_case 69
+polybar_env_stub
+
+# laptop: BAT0 + AC adapter present
+mkdir -p "$TEST_ROOT/69/laptop/class/power_supply/BAT0" "$TEST_ROOT/69/laptop/class/power_supply/AC"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/69/laptop"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+check_rc "$?" 0 "laptop launch exits 0"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"battery=BAT0 adapter=AC"* ]] && { PASS=$((PASS+1)); echo "[PASS] battery+adapter exported to polybar"; } || { FAIL=$((FAIL+1)); echo "[FAIL] battery+adapter exported ($ENVLINE)"; FAILED_TESTS+=("pb battery env"); }
+[[ "$ENVLINE" == *"right=cpu memory battery"* ]] && { PASS=$((PASS+1)); echo "[PASS] battery module kept on laptop"; } || { FAIL=$((FAIL+1)); echo "[FAIL] battery module kept ($ENVLINE)"; FAILED_TESTS+=("pb battery module"); }
+# PID file cleaned up after polybar exits
+[[ ! -f "$HOME/.cache/polybar-main.pid" ]] && { PASS=$((PASS+1)); echo "[PASS] pid file removed after polybar exit"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pid file removed after polybar exit"; FAILED_TESTS+=("pb pid cleanup"); }
+
+# desktop: no BAT* device -> battery module dropped
+mkdir -p "$TEST_ROOT/69/desktop/class/power_supply/AC"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/69/desktop"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+check_rc "$?" 0 "desktop launch exits 0"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"battery="* && "$ENVLINE" == *"right=cpu memory"* ]] && { PASS=$((PASS+1)); echo "[PASS] battery module dropped on desktop"; } || { FAIL=$((FAIL+1)); echo "[FAIL] battery module dropped ($ENVLINE)"; FAILED_TESTS+=("pb battery omit"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 70: polybar launch.sh picks the network interface"
+new_case 70
+polybar_env_stub
+
+# wireless preferred over wired
+mkdir -p "$TEST_ROOT/70/wire/class/net/wlan0/wireless" "$TEST_ROOT/70/wire/class/net/eno1"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/70/wire"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"net=wlan0"* && "$ENVLINE" == *"right=cpu memory network"* ]] && { PASS=$((PASS+1)); echo "[PASS] wireless interface preferred"; } || { FAIL=$((FAIL+1)); echo "[FAIL] wireless preferred ($ENVLINE)"; FAILED_TESTS+=("pb wireless"); }
+
+# wired only -> ethernet used
+mkdir -p "$TEST_ROOT/70/wired/class/net/eno1"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/70/wired"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"net=eno1"* ]] && { PASS=$((PASS+1)); echo "[PASS] wired interface used when no wireless"; } || { FAIL=$((FAIL+1)); echo "[FAIL] wired fallback ($ENVLINE)"; FAILED_TESTS+=("pb wired"); }
+
+# virtual interfaces only -> network module dropped
+mkdir -p "$TEST_ROOT/70/virt/class/net/lo" "$TEST_ROOT/70/virt/class/net/docker0" \
+         "$TEST_ROOT/70/virt/class/net/virbr0" "$TEST_ROOT/70/virt/class/net/veth123" \
+         "$TEST_ROOT/70/virt/class/net/tun0" "$TEST_ROOT/70/virt/class/net/tap0" \
+         "$TEST_ROOT/70/virt/class/net/br-abc"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/70/virt"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"net="* && "$ENVLINE" == *"right=cpu memory"* ]] && { PASS=$((PASS+1)); echo "[PASS] network module dropped with no physical interface"; } || { FAIL=$((FAIL+1)); echo "[FAIL] network omit ($ENVLINE)"; FAILED_TESTS+=("pb net omit"); }
+
+# empty sysfs -> no battery, no network
+mkdir -p "$TEST_ROOT/70/empty"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/70/empty"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"right=cpu memory"* ]] && { PASS=$((PASS+1)); echo "[PASS] bare modules on empty sysfs"; } || { FAIL=$((FAIL+1)); echo "[FAIL] bare modules ($ENVLINE)"; FAILED_TESTS+=("pb empty sysfs"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 71: polybar launch.sh honours user overrides"
+new_case 71
+polybar_env_stub
+mkdir -p "$TEST_ROOT/71/sys/class/net/wlan0/wireless" "$TEST_ROOT/71/sys/class/power_supply/BAT0"
+
+# pre-set NET_IFACE beats sysfs detection
+OUT="$(export HOST_SYSFS="$TEST_ROOT/71/sys" NET_IFACE=eth9; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"net=eth9"* ]] && { PASS=$((PASS+1)); echo "[PASS] NET_IFACE override respected"; } || { FAIL=$((FAIL+1)); echo "[FAIL] NET_IFACE override ($ENVLINE)"; FAILED_TESTS+=("pb net override"); }
+
+# legacy WLAN_IFACE still honoured
+OUT="$(export HOST_SYSFS="$TEST_ROOT/71/sys" WLAN_IFACE=wlp3s0; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"net=wlp3s0"* ]] && { PASS=$((PASS+1)); echo "[PASS] legacy WLAN_IFACE honoured"; } || { FAIL=$((FAIL+1)); echo "[FAIL] WLAN_IFACE legacy ($ENVLINE)"; FAILED_TESTS+=("pb wlan iface legacy"); }
+
+# pre-set BATTERY_NAME beats sysfs detection
+OUT="$(export HOST_SYSFS="$TEST_ROOT/71/sys" BATTERY_NAME=BAT1; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"battery=BAT1"* && "$ENVLINE" == *"right=cpu memory battery network"* ]] && { PASS=$((PASS+1)); echo "[PASS] BATTERY_NAME override respected"; } || { FAIL=$((FAIL+1)); echo "[FAIL] BATTERY_NAME override ($ENVLINE)"; FAILED_TESTS+=("pb battery override"); }
+
+# pre-set RIGHT_MODULES wins over detection
+OUT="$(export HOST_SYSFS="$TEST_ROOT/71/sys" RIGHT_MODULES="i3 date"; bash "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+ENVLINE="$(polybar_last_env)"
+[[ "$ENVLINE" == *"right=i3 date"* ]] && { PASS=$((PASS+1)); echo "[PASS] RIGHT_MODULES override respected"; } || { FAIL=$((FAIL+1)); echo "[FAIL] RIGHT_MODULES override ($ENVLINE)"; FAILED_TESTS+=("pb right override"); }
+unset HOST_SYSFS NET_IFACE WLAN_IFACE BATTERY_NAME RIGHT_MODULES
+finish_case
+
+# ---------------------------------------------------------------
 echo
 echo "=================================================="
 echo "  RESULTS: $PASS passed, $FAIL failed"
