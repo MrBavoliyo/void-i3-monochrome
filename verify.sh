@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  Berserk Monochrome - Post-install verification (v2.2.2)
+#  Berserk Monochrome - Post-install verification (v2.3.0)
 #  Reuses the central XBPS manifest from lib/manifest.sh
 #==========================================================
 set -uo pipefail

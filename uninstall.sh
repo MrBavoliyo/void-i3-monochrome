@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #==========================================================
 #  Void Linux - Berserk Monochrome i3 Setup
-#  Uninstaller (state-manifest aware) — v2.2.2
+#  Uninstaller (state-manifest aware) — v2.3.0
 #==========================================================
 set -euo pipefail
 
@@ -15,7 +15,7 @@ source "$REPO_DIR/lib/manifest.sh"
 # shellcheck source=lib/validate.sh
 source "$REPO_DIR/lib/validate.sh"
 
-VERSION="v2.2.2"
+VERSION="v2.3.0"
 YES=false
 REMOVE_PACKAGES=false
 DRY_RUN=false

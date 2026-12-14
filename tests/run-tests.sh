@@ -152,10 +152,28 @@ OUT="$(run_install --help)"; check_rc "$?" 0 "help exits 0"
 finish_case
 
 # ---------------------------------------------------------------
-echo "== scenario 2: --version prints version"
+echo "== scenario 2: --version prints version, consistent across scripts"
 new_case 02
 OUT="$(run_install --version)"; check_rc "$?" 0 "version exits 0"
-[[ "$OUT" == "v2.2.2" ]] && { PASS=$((PASS+1)); echo "[PASS] version is v2.2.2"; } || { FAIL=$((FAIL+1)); echo "[FAIL] version is v2.2.2 (got '$OUT')"; FAILED_TESTS+=("version is v2.2.2"); }
+[[ "$OUT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && { PASS=$((PASS+1)); echo "[PASS] version matches vX.Y.Z"; } || { FAIL=$((FAIL+1)); echo "[FAIL] version format (got '$OUT')"; FAILED_TESTS+=("version format"); }
+# single source of truth: every version surface must agree with --version output
+IV="$(sed -n 's/^VERSION="\(v[^"]*\)".*/\1/p' "$REPO_DIR/install.sh")"
+UV="$(sed -n 's/^VERSION="\(v[^"]*\)".*/\1/p' "$REPO_DIR/uninstall.sh")"
+VV="$(sed -n 's/^#  Berserk Monochrome - Post-install verification (\(v[^)]*\)).*/\1/p' "$REPO_DIR/verify.sh")"
+UH="$(sed -n 's/^#  Uninstaller (state-manifest aware) — \(v[^ ]*\).*/\1/p' "$REPO_DIR/uninstall.sh")"
+if [[ "$IV" == "$OUT" && "$UV" == "$OUT" && "$VV" == "$OUT" && "$UH" == "$OUT" && -n "$OUT" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] install/uninstall/verify version surfaces all agree ($OUT)"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] version surfaces disagree (install='$IV' uninstall='$UV' uninstall-header='$UH' verify='$VV' --version='$OUT')"; FAILED_TESTS+=("version surfaces agree")
+fi
+# the reported version must correspond to a real tag (phantom-version guard)
+if git -C "$REPO_DIR" rev-parse -q --verify "refs/tags/$OUT" >/dev/null 2>&1; then
+    PASS=$((PASS+1)); echo "[PASS] version $OUT has a matching git tag"
+elif [[ -z "$(git -C "$REPO_DIR" tag -l 2>/dev/null)" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] git tag check skipped (repo has no tags)"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] version $OUT has no matching git tag"; FAILED_TESTS+=("version has git tag")
+fi
 finish_case
 
 # ---------------------------------------------------------------
