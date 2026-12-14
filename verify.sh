@@ -190,13 +190,14 @@ if [[ -f "$STATE_FILE" ]]; then
     else
         fail "installation not marked complete (state: $ts)"
     fi
-    # integrity: deployed files hash-match
+    # integrity: deployed files hash- and mode-match the manifest
     bad=0
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
         path="$(printf '%s' "$line" | cut -f1)"
         target="$(printf '%s' "$line" | cut -f2)"
         hash="$(printf '%s' "$line" | cut -f3)"
+        mode="$(printf '%s' "$line" | cut -f4)"
         [[ -z "$path" ]] && continue
         if [[ -L "$path" ]]; then
             rt="$(readlink -- "$path")"
@@ -219,13 +220,16 @@ if [[ -f "$STATE_FILE" ]]; then
             elif [[ "$cur" != "$hash" ]]; then
                 fail "hash mismatch: $path (user-modified?)"
                 bad=$((bad+1))
+            elif [[ -n "$mode" && "$(file_mode "$path")" != "$mode" ]]; then
+                fail "mode mismatch: $path (user-chmod?)"
+                bad=$((bad+1))
             fi
         else
             fail "deployed file missing: $path"
             bad=$((bad+1))
         fi
     done < <(state_deployed_list)
-    [[ "$bad" -eq 0 ]] && pass "all deployed files hash-match"
+    [[ "$bad" -eq 0 ]] && pass "all deployed files match manifest"
 
     # backup dir validity
     bd="$(state_backup_dir 2>/dev/null || true)"

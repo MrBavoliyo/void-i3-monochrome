@@ -35,7 +35,7 @@ A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 
 - **Transactional.** Existing user files are backed up before deployment; if anything fails, the transaction rolls back to the backup.
 - **Crash recovery.** An interrupted transaction is detected and can be recovered with `./install.sh --recover`.
 - **Precise ownership.** Only packages installed by the setup (net-new) may be removed; pre-existing packages are never touched.
-- **Reproducibility.** Every deployed file is hashed in a manifest; verification checks packages, executables, config syntax, fonts, hashes and symlink targets.
+- **Reproducibility.** Every deployed file is hashed and its permission mode recorded in a manifest; verification checks packages, executables, config syntax, fonts, hashes, modes and symlink targets.
 - **User files preserved.** User-modified files are never overwritten or removed.
 
 ## Features
@@ -56,7 +56,7 @@ A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 
 ## Requirements
 
 - Void Linux (the installer targets Void; `--allow-non-void` exists only for development/testing)
-- `bash`, `git`, `sha256sum`, `awk`, `realpath`, `find`
+- `bash`, `git`, `sha256sum`, `awk`, `realpath`, `find`, `stat`
 - `xbps-install` / `xbps-query` for package installation and queries
 - A graphical session is needed for the Polybar runtime check (skipped when `DISPLAY` is unset)
 
@@ -187,7 +187,7 @@ wallpapers/berserk.png
 - **Recovery.** The next run detects an `in-progress` transaction and refuses to continue until you pass `--recover` (or confirm). `--recover` removes partial deploys, restores the recorded backup, removes created service links, and deletes the manifest.
 - **Backups.** Existing files are copied (via `cp -a`) into a unique `~/.dotfiles_backup/<timestamp>/` directory. The original backup dir is preserved across upgrades; `backup_history` records all of them.
 - **Package ownership.** The installer snapshots packages that were already installed. On uninstall, only net-new packages may be removed — and only with explicit consent; pre-existing packages are never touched.
-- **Manifest.** `~/.local/state/void-i3-monochrome/manifest.tsv` holds key rows (`version`, `mode`, `repo_dir`, `version_tag`, `transaction_state`, `backup_dir`, `backup_history`, `optional_requested`, `hardware_requested`, `complete`) and list rows (`pkg_new`, `pkg_preexisted`, `service_link`, `deployed`, `deployed_link`). Every destructive operation validates it strictly first: unknown keys, bad hashes, duplicate paths, or out-of-bounds symlink targets are refused.
+- **Manifest.** `~/.local/state/void-i3-monochrome/manifest.tsv` holds key rows (`version`, `mode`, `repo_dir`, `version_tag`, `transaction_state`, `backup_dir`, `backup_history`, `optional_requested`, `hardware_requested`, `complete`) and list rows (`pkg_new`, `pkg_preexisted`, `service_link`, `deployed`, `deployed_link`). `deployed` rows record the file's path, sha256 and permission mode (the mode field is optional for manifests written before mode tracking). Every destructive operation validates it strictly first: unknown keys, bad hashes, bad modes, duplicate paths, or out-of-bounds symlink targets are refused.
 
 ## Backups in detail
 
@@ -209,13 +209,13 @@ the user modified after the last install are preserved, never overwritten.
 bash tests/run-tests.sh
 ```
 
-43 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests.
+58 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests.
 
 ## Troubleshooting
 
 - **"Not a Void system"** — the installer targets Void Linux; use `--allow-non-void` only for development/testing.
 - **Interrupted install** — run `./install.sh --recover`; it restores the recorded backup and removes partial changes.
-- **Verify fails** — run `./verify.sh` for the detailed check list; usually a missing package, a user-modified config (hash mismatch), or a missing executable.
+- **Verify fails** — run `./verify.sh` for the detailed check list; usually a missing package, a user-modified config (hash or mode mismatch), or a missing executable.
 - **Rollback** — if verification fails, the installer offers rollback; you can also restore a previous backup manually from `~/.dotfiles_backup/<timestamp>/`.
 
 ## Contributing

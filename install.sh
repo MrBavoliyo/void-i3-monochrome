@@ -1160,7 +1160,7 @@ write_state() {
             state_add_deployed_link "$path" "$target" "$hash"
         else
             if [[ -f "$path" && ! -L "$path" ]]; then
-                state_add_deployed_copy "$path" "$(hash_file "$path")"
+                state_add_deployed_copy "$path" "$(hash_file "$path")" "$(file_mode "$path")"
             fi
         fi
     done

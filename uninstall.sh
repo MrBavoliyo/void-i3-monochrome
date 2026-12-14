@@ -90,10 +90,11 @@ process_deployed() {
     mode="$(state_get mode 2>/dev/null || echo copy)"
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        local path target hash
+        local path target hash recorded_mode
         path="$(printf '%s' "$line" | cut -f1)"
         target="$(printf '%s' "$line" | cut -f2)"
         hash="$(printf '%s' "$line" | cut -f3)"
+        recorded_mode="$(printf '%s' "$line" | cut -f4)"
         [[ -z "$path" ]] && continue
         local reason=""
         local flag=""
@@ -123,6 +124,11 @@ process_deployed() {
                 reason="cannot hash file"
             elif [[ "$cur" != "$hash" ]]; then
                 reason="user-modified since install"
+            elif [[ -n "$recorded_mode" && "$(file_mode "$path")" != "$recorded_mode" ]]; then
+                # content untouched but permissions changed (chmod-only
+                # user edit): preserve in place instead of restoring the
+                # backup copy with its old mode.
+                reason="mode changed since install"
             fi
         fi
 
@@ -157,9 +163,20 @@ process_deployed() {
 }
 
 # ----- Backup restore ------------------------------------------
-# True when two entries differ: symlink targets, file contents, or —
-# recursively — directory contents. Used to keep user work that changed
-# after the backup was taken.
+# True when two entries differ: symlink targets, file contents, file or
+# directory modes, or — recursively — directory contents. Used to keep
+# user work that changed after the backup was taken.
+mode_tree() {
+    # Newline-separated "path<TAB>mode" listing of every entry under $1,
+    # used to compare permission bits recursively (diff -rq ignores them).
+    local root="$1" p m
+    (cd -- "$root" || exit 1
+     while IFS= read -r -d '' p; do
+         m="$(file_mode "$root/$p")"
+         printf '%s\t%s\n' "$p" "$m"
+     done < <(find . -mindepth 1 -print0 | sort -z))
+}
+
 entries_differ() {
     local a="$1" b="$2"
     if [[ -L "$a" || -L "$b" ]]; then
@@ -169,9 +186,11 @@ entries_differ() {
     fi
     if [[ -d "$a" || -d "$b" ]]; then
         [[ -d "$a" && -d "$b" ]] || return 0
-        diff -rq -- "$a" "$b" >/dev/null 2>&1 && return 1
+        diff -rq -- "$a" "$b" >/dev/null 2>&1 || return 0
+        [[ "$(mode_tree "$a")" == "$(mode_tree "$b")" ]] && return 1
         return 0
     fi
+    [[ "$(file_mode "$a")" == "$(file_mode "$b")" ]] || return 0
     cmp -s -- "$a" "$b" && return 1
     return 0
 }

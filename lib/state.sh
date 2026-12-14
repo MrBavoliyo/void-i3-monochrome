@@ -7,7 +7,7 @@
 #  List rows:
 #    pkg_new / pkg_preexisted        <name>
 #    service_link                    <absolute link path>
-#    deployed                        <path>  <sha256>
+#    deployed                        <path>  <sha256>  [<mode>]
 #    deployed_link                   <path>  <readlink target>  <sha256>
 # Never source or execute the manifest. Validate strictly before use.
 #==========================================================
@@ -107,20 +107,24 @@ state_deployed_list() {
     if [[ "$mode" == "symlink" ]]; then
         while IFS=$'\t' read -r key path target hash; do
             [[ "$key" == "deployed_link" ]] || continue
-            printf '%s\t%s\t%s\n' "$path" "$target" "$hash"
+            # 4th field (mode) is always present for uniform consumers;
+            # symlink rows carry no mode.
+            printf '%s\t%s\t%s\t%s\n' "$path" "$target" "$hash" ""
         done < "$STATE_FILE"
     else
-        while IFS=$'\t' read -r key path hash; do
+        # Legacy 3-field rows leave $mode empty; consumers treat an empty
+        # recorded mode as "unknown — compare content only".
+        while IFS=$'\t' read -r key path hash mode; do
             [[ "$key" == "deployed" ]] || continue
-            printf '%s\t%s\t%s\n' "$path" "" "$hash"
+            printf '%s\t%s\t%s\t%s\n' "$path" "" "$hash" "${mode:-}"
         done < "$STATE_FILE"
     fi
 }
 
 state_add_deployed_copy() {
-    local path="$1" hash="$2"
+    local path="$1" hash="$2" mode="${3:-}"
     state_remove_row_matching deployed "$path"
-    state_add_row "deployed"$'\t'"$path"$'\t'"$hash"
+    state_add_row "deployed"$'\t'"$path"$'\t'"$hash"$'\t'"$mode"
 }
 
 state_add_deployed_link() {
@@ -165,6 +169,11 @@ state_add_backup_dir() {
 
 hash_file() {
     sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+}
+
+file_mode() {
+    # POSIX-ish octal permission bits of $1 (e.g. 644). Empty on failure.
+    stat -c '%a' -- "$1" 2>/dev/null
 }
 
 # ----- Strict manifest validation --------------------------
@@ -297,8 +306,12 @@ validate_manifest() {
                 fi
                 ;;
             deployed)
-                if [[ "${#f[@]}" -ne 3 ]]; then
-                    echo "row must have 3 fields: $line" >&2; return 1
+                # 3 fields = legacy row (no mode); 4 fields = path, sha256,
+                # mode (mode may be empty when the mode was unreadable).
+                if [[ "${#f[@]}" -eq 4 && ! "${f[3]}" =~ ^([0-7]{3,4})?$ ]]; then
+                    echo "deployed row has bad mode: $line" >&2; return 1
+                elif [[ "${#f[@]}" -ne 3 && "${#f[@]}" -ne 4 ]]; then
+                    echo "row must have 3 or 4 fields: $line" >&2; return 1
                 fi
                 if ! is_valid_sha256 "${f[2]}"; then
                     echo "deployed row has bad sha256: $line" >&2; return 1

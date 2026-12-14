@@ -484,7 +484,7 @@ echo "== scenario 34: strict manifest validation rejects bad sha256"
 new_case 34
 run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
 STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
-sed -i -E 's/^(deployed\t[^\t]+\t)[0-9a-f]{64}$/\1nothexnotavalidhash/' "$STATE"
+sed -i -E 's/^(deployed\t[^\t]+\t)[0-9a-f]{64}(\t[0-7]{3,4})?$/\1nothexnotavalidhash\2/' "$STATE"
 HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1; rc=$?
 check_rc "$rc" 1 "verify fails on bad sha256"
 finish_case
@@ -995,6 +995,43 @@ check_file_exists "$HOME/.config/polybar" "polybar dir survives uninstall"
 check_grep "$HOME/.config/polybar/config.ini" "user-modified" "modified config.ini preserved in place"
 check_grep "$HOME/.config/polybar/launch.sh" "old-launch" "untouched launch.sh restored from backup"
 check_grep "$HOME/.config/polybar/themes/user.ini" "user-theme-modified" "modified nested themes/user.ini not clobbered"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 58: chmod-only user change survives uninstall (mode-aware preservation)"
+new_case 58
+mkdir -p "$HOME/.config/i3" "$HOME/.config/polybar/themes"
+printf 'old-config\n' > "$HOME/.config/i3/config"
+printf 'old-config\n' > "$HOME/.config/polybar/config.ini"
+printf 'old-launch\n' > "$HOME/.config/polybar/launch.sh"
+printf 'old-theme\n' > "$HOME/.config/polybar/themes/user.ini"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "install over pre-existing configs succeeds"
+# verify passes while nothing has drifted
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "verify passes right after install"
+# user tightens permissions only — content untouched
+chmod 600 "$HOME/.config/i3/config"
+chmod 640 "$HOME/.config/polybar/config.ini"
+chmod 600 "$HOME/.config/polybar/themes/user.ini"
+# verify notices the mode drift on a deployed file
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "verify fails on mode-only user change"
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "uninstall exits 0"
+# mode-only change preserved in place (top-level deployed file)
+check_file_exists "$HOME/.config/i3/config" "mode-only change preserved in place"
+M="$(stat -c '%a' "$HOME/.config/i3/config" 2>/dev/null)"
+[[ "$M" == "600" ]] && { PASS=$((PASS+1)); echo "[PASS] chmod 600 survived uninstall"; } || { FAIL=$((FAIL+1)); echo "[FAIL] chmod 600 survived uninstall (got mode '$M')"; FAILED_TESTS+=("mode-only preservation"); }
+# mode-only change preserved inside directory snapshot too
+check_file_exists "$HOME/.config/polybar/config.ini" "directory-snapshot mode-only change preserved"
+M="$(stat -c '%a' "$HOME/.config/polybar/config.ini" 2>/dev/null)"
+[[ "$M" == "640" ]] && { PASS=$((PASS+1)); echo "[PASS] chmod 640 survived directory restore"; } || { FAIL=$((FAIL+1)); echo "[FAIL] chmod 640 survived directory restore (got mode '$M')"; FAILED_TESTS+=("dir-snapshot mode preservation"); }
+# untouched sibling still restored from backup
+check_grep "$HOME/.config/polybar/launch.sh" "old-launch" "untouched launch.sh still restored"
+# mode-only change inside a directory snapshot survives entry-level restore
+M="$(stat -c '%a' "$HOME/.config/polybar/themes/user.ini" 2>/dev/null)"
+[[ "$M" == "600" ]] && { PASS=$((PASS+1)); echo "[PASS] chmod 600 survived directory restore (nested)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] chmod 600 survived directory restore (nested) (got mode '$M')"; FAILED_TESTS+=("nested dir mode preservation"); }
 finish_case
 
 # ---------------------------------------------------------------
