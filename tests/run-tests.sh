@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  59-scenario test suite — temp HOME, mocked commands
+#  60-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -1106,6 +1106,62 @@ HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes --remove-packages >/dev
 check_rc "$rc" 0 "uninstall --remove-packages exits 0"
 ! grep -qxF "i3" "$PKG_LIST" && { PASS=$((PASS+1)); echo "[PASS] net-new i3 removed by uninstall"; } || { FAIL=$((FAIL+1)); echo "[FAIL] net-new i3 removed by uninstall"; FAILED_TESTS+=("i3 removed"); }
 grep -qxF "polybar" "$PKG_LIST" && { PASS=$((PASS+1)); echo "[PASS] pre-existing polybar kept"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pre-existing polybar kept"; FAILED_TESTS+=("polybar kept"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 60: directory backup verification catches content corruption (F6)"
+new_case 60
+# Seed an existing user config dir with nested content.
+mkdir -p "$HOME/.config/i3/nested"
+printf 'i3lock wrapper with long content\n' > "$HOME/.config/i3/i3lock.sh"
+printf 'nested user file\n' > "$HOME/.config/i3/nested/override.conf"
+
+# cp stub: after the real copy, truncate every regular file that landed in
+# the backup dir — a content corruption a structure-only signature would
+# accept. Only copies whose destination is under .dotfiles_backup are
+# affected, so deploy/restore copies are untouched.
+cat > "$TEST_BIN/cp" <<'STUB'
+#!/usr/bin/env bash
+real_cp=/usr/bin/cp
+[[ -x "$real_cp" ]] || real_cp=/bin/cp
+"$real_cp" "$@" || exit $?
+dest="${!#}"
+if [[ "$dest" == *".dotfiles_backup"* && -d "$dest" ]]; then
+    while IFS= read -r -d '' f; do
+        printf 'x' > "$f"
+    done < <(find "$dest" -mindepth 1 -type f -print0)
+fi
+exit 0
+STUB
+chmod +x "$TEST_BIN/cp"
+
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 1 "content-corrupted directory backup fails verification"
+[[ "$OUT" == *"backup verification failed"* ]] && { PASS=$((PASS+1)); echo "[PASS] error names the failed verification"; } || { FAIL=$((FAIL+1)); echo "[FAIL] error names the failed verification"; FAILED_TESTS+=("backup verification error message"); }
+# data safety: the corrupted copy must NOT clobber the user's originals
+# (BACKED_UP_PATHS is only appended after verification passes).
+[[ "$(cat "$HOME/.config/i3/i3lock.sh" 2>/dev/null)" == "i3lock wrapper with long content" ]] \
+    && { PASS=$((PASS+1)); echo "[PASS] user's original config survives failed verification"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] user's original config survives failed verification"; FAILED_TESTS+=("original survives"); }
+
+# Phase B: neutralise the stub — the retry must back up and verify cleanly.
+cat > "$TEST_BIN/cp" <<'STUB'
+#!/usr/bin/env bash
+real_cp=/usr/bin/cp
+[[ -x "$real_cp" ]] || real_cp=/bin/cp
+exec "$real_cp" "$@"
+STUB
+chmod +x "$TEST_BIN/cp"
+
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "retry with healthy cp completes"
+# The corrupted backup from phase A is kept as evidence; at least one
+# backup of the user config must carry the full, untruncated content.
+FOUND=false
+while IFS= read -r -d '' BK; do
+    if [[ "$(cat -- "$BK")" == "i3lock wrapper with long content" ]]; then FOUND=true; break; fi
+done < <(find "$HOME/.dotfiles_backup" -path '*/.config/i3/i3lock.sh' -type f -print0 2>/dev/null)
+[[ "$FOUND" == true ]] && { PASS=$((PASS+1)); echo "[PASS] healthy backup preserves nested content"; } || { FAIL=$((FAIL+1)); echo "[FAIL] healthy backup preserves nested content"; FAILED_TESTS+=("backup content"); }
 finish_case
 
 # ---------------------------------------------------------------

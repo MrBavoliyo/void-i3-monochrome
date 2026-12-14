@@ -494,11 +494,18 @@ unique_backup_dir() {
     printf '%s\n' "$dir"
 }
 
-# Print a deterministic, content-structural signature of a directory tree.
-# Captures entry types and symlink targets (not file contents).
+# Print a deterministic, content-verified signature of a directory tree:
+# entry types, symlink targets, permission modes, and — for regular files —
+# a sha256 of their contents. Two trees with equal signatures are identical
+# down to their bytes. (The old type/target-only signature accepted a
+# structurally complete but content-corrupted backup copy — F6.)
 tree_signature() {
     local dir="$1"
-    (cd "$dir" 2>/dev/null && find . -mindepth 1 -printf '%P\t%y\t%l\n' | sort)
+    (
+        cd -- "$dir" 2>/dev/null || exit 1
+        find . -mindepth 1 -printf '%P\t%y\t%l\t%m\n' | sort
+        find . -mindepth 1 -type f -exec sha256sum -- {} + | sort
+    )
 }
 
 # Verify that a backup copy preserves the source: type, symlink target,
