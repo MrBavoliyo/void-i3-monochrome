@@ -70,6 +70,14 @@ load_manifest() {
         error "Recover or remove the manifest manually once it is repaired."
         return 1
     fi
+    # only a complete installation may be uninstalled
+    local ts
+    ts="$(state_transaction_state 2>/dev/null || true)"
+    if [[ "$ts" != "complete" ]]; then
+        error "Installation is not complete (transaction_state: '${ts:-none}') — refusing to uninstall."
+        error "Run a successful install first, or recover the incomplete transaction."
+        return 1
+    fi
     return 0
 }
 
@@ -209,12 +217,47 @@ restore_backups() {
             info "skip restore (user-modified: $target)"
             continue
         fi
-        if [[ -e "$target" || -L "$target" ]]; then
-            rm -rf "$target"
+        if $DRY_RUN; then
+            log_dry_cmd "restore $target from $snap"
+            continue
         fi
-        mkdir -p "$(dirname -- "$target")"
-        cp -a "$snap" "$target"
-        success "restored $target"
+        if [[ -L "$snap" ]]; then
+            # symlink snapshot: replace the link itself
+            if [[ -e "$target" || -L "$target" ]]; then
+                rm -rf "$target"
+            fi
+            mkdir -p "$(dirname -- "$target")"
+            cp -a "$snap" "$target"
+            success "restored $target (symlink)"
+        elif [[ -f "$snap" ]]; then
+            # regular file snapshot
+            if [[ -e "$target" || -L "$target" ]]; then
+                rm -rf "$target"
+            fi
+            mkdir -p "$(dirname -- "$target")"
+            cp -a "$snap" "$target"
+            success "restored $target (file)"
+        elif [[ -d "$snap" ]]; then
+            # directory snapshot: restore entry-by-entry, preserving
+            # user-created entries that are not in the backup.
+            mkdir -p "$target"
+            local entry
+            while IFS= read -r -d '' entry; do
+                local name="${entry#"$snap"/}"
+                local tentry="$target/$name"
+                if [[ -e "$tentry" || -L "$tentry" ]]; then
+                    rm -rf "$tentry"
+                fi
+                if ! cp -a "$entry" "$tentry"; then
+                    warn "failed to restore $tentry"
+                    continue
+                fi
+            done < <(find "$snap" -mindepth 1 -maxdepth 1 -print0 | sort -z)
+            success "restored $target (directory, entry-level)"
+        else
+            warn "snapshot type unknown for $target — skipping"
+            continue
+        fi
     done
     info "Backup restore complete"
 }
@@ -277,6 +320,15 @@ main() {
     echo "=================================================="
 
     load_manifest || exit 1
+
+    # acquire the shared transaction lock (never in dry-run)
+    if ! $DRY_RUN; then
+        ensure_state_dir
+        exec 9>"$LOCK_FILE"
+        if ! flock -n 9; then
+            die "Another installer/uninstaller instance is already running (lock: $LOCK_FILE)."
+        fi
+    fi
 
     if [[ "$YES" != true ]]; then
         local ans

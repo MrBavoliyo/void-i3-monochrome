@@ -40,23 +40,6 @@ nearest_existing_ancestor() {
     realpath -- "$a" 2>/dev/null
 }
 
-# Returns 0 if any ancestor directory between $HOME and $target is a symlink.
-has_symlink_ancestor() {
-    local target="$1"
-    local rel="${target#"$HOME"/}"
-    local cur="$HOME" rest="$rel" comp
-    [[ "$rel" == "$target" ]] && return 1
-    while [[ "$rest" == */* ]]; do
-        comp="${rest%%/*}"
-        cur="$cur/$comp"
-        if [[ -L "$cur" ]]; then
-            return 0
-        fi
-        rest="${rest#*/}"
-    done
-    return 1
-}
-
 # Returns 0 (valid) and prints the resolved absolute path on stdout,
 # or returns non-zero with an error message on stderr.
 validate_deploy_path() {
@@ -101,7 +84,7 @@ validate_deploy_path() {
     local prefix
     while IFS= read -r prefix; do
         [[ "$target" == "$prefix" || "$target" == "$prefix"/* ]] || continue
-        # nearest existing ancestor (raw), resolved via realpath
+        # Check the full path structure by traversing components
         local raw_ancestor
         raw_ancestor="$(nearest_existing_ancestor_raw "$target")" || { echo "cannot resolve ancestor of: $target" >&2; return 1; }
         local resolved_ancestor
@@ -110,27 +93,24 @@ validate_deploy_path() {
         resolved_home="$(realpath -- "$HOME" 2>/dev/null)" || resolved_home="$HOME"
         [[ "$resolved_ancestor" == "$resolved_home" || "$resolved_ancestor" == "$resolved_home"/* ]] || { echo "resolved ancestor outside HOME: $resolved_ancestor" >&2; return 1; }
         # proposed final path = resolved ancestor + remainder
-        local rel
-        rel="${target#"$raw_ancestor"/}"
+        local rel="${target#"$raw_ancestor"/}"
         [[ "$rel" == "$target" ]] && rel="."
-        local proposed
-        if [[ "$rel" == "." ]]; then
-            proposed="$resolved_ancestor"
-        else
-            proposed="$resolved_ancestor/$rel"
-        fi
+        local proposed="$resolved_ancestor/$rel"
         proposed="$(realpath --no-symlinks -- "$proposed" 2>/dev/null)" || proposed="$resolved_ancestor/$rel"
-        # proposed must remain inside this prefix
-        if [[ "$proposed" != "$prefix" && "$proposed" != "$prefix"/* ]]; then
-            echo "proposed path escapes allowed prefix: $proposed (prefix: $prefix)" >&2
-            return 1
-        fi
-        # reject if any ancestor directory is a symlink (never follow
-        # a destination symlink and write through it)
-        if has_symlink_ancestor "$target"; then
-            echo "path traverses a symlinked directory: $target" >&2
-            return 1
-        fi
+        [[ "$proposed" != "$prefix" && "$proposed" != "$prefix"/* ]] && { echo "proposed path escapes allowed prefix: $proposed (prefix: $prefix)" >&2; return 1; }
+        # Reject if any PATH COMPONENT (parent directories) between the final target and
+        # the home root is a symlink. The home root itself being a link is acceptable.
+        local rel_component cur comp
+        rel_component="${target#"$HOME"/}"  # e.g., ".config/i3/config"
+        cur="$HOME"  # start at the full home path; the first component will be appended
+        while [[ "$rel_component" == */* ]]; do
+            comp="${rel_component%%/*}"
+            cur="$cur/$comp"
+            [[ -L "$cur" ]] && return 1
+            rel_component="${rel_component#*/}"
+        done
+        # (Note: the final directory/component itself is allowed to be a symlink via
+        # allow_external_symlink; we only check proper parents).
         # the exact-file branch above already rejected symlink-to-outside targets;
         # also reject if the target itself is a symlink resolving outside HOME
         # (unless explicitly allowed for known project-deployed symlinks)

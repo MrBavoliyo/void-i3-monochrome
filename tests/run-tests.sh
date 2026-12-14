@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  24-scenario test suite — temp HOME, mocked commands
+#  56-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -442,7 +442,12 @@ sed -i 's/^transaction_state\tcomplete$/transaction_state\tin-progress/; /^compl
 run_install --recover --yes --allow-non-void >/dev/null 2>&1; rc=$?
 check_rc "$rc" 0 "--recover restores and exits 0"
 STATE2="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
-[[ ! -f "$STATE2" ]] && { PASS=$((PASS+1)); echo "[PASS] manifest removed after recovery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] manifest removed after recovery"; FAILED_TESTS+=("manifest removed after recovery"); }
+JOURNAL2="$HOME/.local/state/void-i3-monochrome/transaction.tsv"
+# Evidence-preserving recovery: journal + manifest remain for manual
+# inspection, and installer-created files are rolled back to pre-install.
+[[ -f "$STATE2" ]] && { PASS=$((PASS+1)); echo "[PASS] manifest preserved as evidence after recovery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] manifest preserved as evidence after recovery"; FAILED_TESTS+=("manifest preserved as evidence after recovery"); }
+[[ -f "$JOURNAL2" ]] && { PASS=$((PASS+1)); echo "[PASS] journal preserved as evidence after recovery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] journal preserved as evidence after recovery"; FAILED_TESTS+=("journal preserved as evidence after recovery"); }
+[[ ! -e "$HOME/.config/i3/config" && ! -L "$HOME/.config/i3/config" ]] && { PASS=$((PASS+1)); echo "[PASS] installer-created config rolled back by recovery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] installer-created config rolled back by recovery"; FAILED_TESTS+=("installer-created config rolled back by recovery"); }
 finish_case
 
 # ---------------------------------------------------------------
@@ -580,6 +585,378 @@ OUT2="$(HOME="$HOME" PATH="$TEST_BIN:$PATH" bash "$REPO_DIR/polybar/.config/poly
 N="$(wc -l < "$HOME/.cache/polybar-calls" 2>/dev/null || echo 0)"
 [[ "$N" == 1 ]] && { PASS=$((PASS+1)); echo "[PASS] only one polybar instance (flock)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] polybar instances: $N"; FAILED_TESTS+=("polybar single instance"); }
 [[ -n "$OUT2" ]] && { PASS=$((PASS+1)); echo "[PASS] second launch produced a defer message"; } || { FAIL=$((FAIL+1)); echo "[FAIL] second launch message: $OUT2"; FAILED_TESTS+=("flock defer message"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 44: backup rows keep their target (journal t-clobber regression)"
+new_case 44
+mkdir -p "$HOME/.config/i3"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "install over pre-existing config exits 0"
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+JOURNAL="$HOME/.local/state/void-i3-monochrome/transaction.tsv"
+if awk -F'\t' '$1=="backup" && length($2) > 1 { found=1 } END { exit !found }' "$STATE"; then
+    PASS=$((PASS+1)); echo "[PASS] backup row records non-empty target"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] backup row records non-empty target"; FAILED_TESTS+=("backup row target")
+fi
+if awk -F'\t' '$1=="backup" { n++ } $1=="backup" && length($2) < 2 { bad=1 } END { exit !(n > 0 && !bad) }' "$JOURNAL"; then
+    PASS=$((PASS+1)); echo "[PASS] journal backup rows present, none empty"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] journal backup rows present, none empty"; FAILED_TESTS+=("journal backup target")
+fi
+if grep -rq 'user i3 config' "$HOME" 2>/dev/null; then
+    PASS=$((PASS+1)); echo "[PASS] original config preserved in backup"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] original config preserved in backup"; FAILED_TESTS+=("backup content")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 45: journal schema header + corrupt journal blocks --recover"
+new_case 45
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "baseline install for journal tests"
+SDIR="$HOME/.local/state/void-i3-monochrome"
+JOURNAL="$SDIR/transaction.tsv"
+if [[ "$(head -1 "$JOURNAL")" == $'journal\tv2' ]]; then
+    PASS=$((PASS+1)); echo "[PASS] journal starts with schema header 'journal v2'"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] journal header: $(head -1 "$JOURNAL" | cat -A)"; FAILED_TESTS+=("journal header")
+fi
+# Simulate an interrupted transaction with a corrupt header -> fail closed
+sed -i '1s/^journal.*$/journal\tv1/' "$JOURNAL"
+sed -i $'s/^transaction_state\t.*/transaction_state\tin-progress/' "$SDIR/manifest.tsv"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 1 "corrupt journal header -> --recover exits 1"
+if [[ "$OUT" == *"malformed journal header"* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] corrupt header reported"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] corrupt header reported (out: $OUT)"; FAILED_TESTS+=("corrupt header msg")
+fi
+# Restore the header, corrupt an op row instead -> fail closed
+sed -i '1s/^journal.*$/journal\tv2/' "$JOURNAL"
+printf 'bogus_op\t%s\tplanned\tunknown\tunknown\t\t\n' "$HOME/.config/i3/config" >> "$JOURNAL"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 1 "invalid journal op -> --recover exits 1"
+if [[ "$OUT" == *"invalid journal op"* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] invalid op reported"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] invalid op reported (out: $OUT)"; FAILED_TESTS+=("invalid op msg")
+fi
+# No journal at all -> fail closed (no destructive recovery)
+rm -f "$JOURNAL"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 1 "missing journal -> --recover exits 1"
+if [[ "$OUT" == *"Refusing destructive recovery"* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] missing journal refuses recovery"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] missing journal refuses recovery (out: $OUT)"; FAILED_TESTS+=("missing journal msg")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 46: flock contention (second installer dies)"
+new_case 46
+SDIR="$HOME/.local/state/void-i3-monochrome"
+mkdir -p "$SDIR"
+( exec 9>"$SDIR/install.lock"; flock 9; sleep 3 ) &
+HOLDER=$!
+sleep 0.3
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 1 "locked install dies rc 1"
+if [[ "$OUT" == *"Another installer instance"* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] lock contention message shown"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] lock contention message shown (out: $OUT)"; FAILED_TESTS+=("lock message")
+fi
+wait "$HOLDER" 2>/dev/null
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "install succeeds once lock released"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 47: state_get strips key and trailing whitespace"
+new_case 47
+mkdir -p "$HOME/.local/state/void-i3-monochrome"
+printf 'foo\tbar   \nbaz\tqux\n' > "$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+if [[ "$(state_get foo)" == "bar" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] state_get strips trailing whitespace"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] state_get strips trailing whitespace (got '$(state_get foo)')"; FAILED_TESTS+=("state_get whitespace")
+fi
+if [[ "$(state_get baz)" == "qux" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] state_get returns value"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] state_get returns value"; FAILED_TESTS+=("state_get value")
+fi
+state_get missing >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "state_get on missing key exits 1"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 48: validate_manifest rejects duplicate deployed paths"
+new_case 48
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "baseline install for manifest tests"
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+# shellcheck source=lib/validate.sh
+source "$REPO_DIR/lib/validate.sh"
+validate_manifest >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "fresh manifest validates"
+DEPL="$(grep -m1 $'^deployed\t' "$STATE")"
+if [[ -n "$DEPL" ]]; then
+    printf '%s\n' "$DEPL" >> "$STATE"
+    OUT="$(validate_manifest 2>&1)"; rc=$?
+    check_rc "$rc" 1 "duplicate deployed path rejected"
+    if [[ "$OUT" == *"duplicate path"* ]]; then
+        PASS=$((PASS+1)); echo "[PASS] duplicate path reported"
+    else
+        FAIL=$((FAIL+1)); echo "[FAIL] duplicate path reported (out: $OUT)"; FAILED_TESTS+=("duplicate path msg")
+    fi
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] manifest has no deployed rows to duplicate"; FAILED_TESTS+=("no deployed rows")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 49: double install is idempotent"
+new_case 49
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc1=$?
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc2=$?
+check_rc "$rc1" 0 "first install exits 0"
+check_rc "$rc2" 0 "second install exits 0"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+# shellcheck source=lib/validate.sh
+source "$REPO_DIR/lib/validate.sh"
+validate_manifest >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "manifest valid after double install"
+N="$(grep -c $'^transaction_state\t' "$STATE_FILE")"
+if [[ "$N" == 1 ]]; then
+    PASS=$((PASS+1)); echo "[PASS] exactly one transaction_state row"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] transaction_state rows: $N"; FAILED_TESTS+=("single transaction_state")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 50: verification failure exits 1 with rollback declined"
+new_case 50
+cat > "$TEST_BIN/xbps-query" <<'STUB'
+#!/usr/bin/env bash
+exit 1
+STUB
+chmod +x "$TEST_BIN/xbps-query"
+OUT="$(run_install --yes --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 1 "verify failure -> install exits 1"
+if [[ "$OUT" == *"Rollback declined"* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] non-interactive rollback declined warning"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] non-interactive rollback declined warning (out: $OUT)"; FAILED_TESTS+=("rollback declined msg")
+fi
+if [[ "$OUT" == *"verification failed"* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] verification failure reported"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] verification failure reported (out: $OUT)"; FAILED_TESTS+=("verify fail msg")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 51: state_add_row collapses exact duplicates, keeps list rows"
+new_case 51
+mkdir -p "$HOME/.local/state/void-i3-monochrome"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+state_add_row $'pkg_new\ti3'
+state_add_row $'pkg_new\tpolybar'
+state_add_row $'pkg_new\ti3'
+N="$(grep -c $'^pkg_new\ti3$' "$STATE_FILE")"
+if [[ "$N" == 1 ]]; then
+    PASS=$((PASS+1)); echo "[PASS] exact duplicate row collapses"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] exact duplicate rows: $N"; FAILED_TESTS+=("dedup exact")
+fi
+N="$(grep -c $'^pkg_new\t' "$STATE_FILE")"
+if [[ "$N" == 2 ]]; then
+    PASS=$((PASS+1)); echo "[PASS] distinct list rows preserved"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] list rows: $N"; FAILED_TESTS+=("dedup list")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 52: backup row records the real snapshot path (7th field)"
+new_case 52
+mkdir -p "$HOME/.config/i3"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "install over pre-existing config exits 0"
+JOURNAL="$HOME/.local/state/void-i3-monochrome/transaction.tsv"
+BP="$(awk -F'\t' '$1=="backup" {print $7; exit}' "$JOURNAL")"
+if [[ -n "$BP" && -e "$BP" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] backup row 7th field is a real snapshot path"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] backup row backup_path='$BP'"; FAILED_TESTS+=("backup path recorded")
+fi
+if [[ -n "$BP" ]] && grep -qF 'user i3 config' "$BP/config" 2>/dev/null; then
+    PASS=$((PASS+1)); echo "[PASS] snapshot holds the original user content"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] snapshot does not hold original content"; FAILED_TESTS+=("snapshot content")
+fi
+# journal_mark_done rewrites the row after the backup succeeds; with an
+# empty original_target (file/dir, not symlink) a tab-collapsing read
+# would shift backup_path into field 6. Fields must stay aligned.
+NF="$(awk -F'\t' '$1=="backup" {print NF; exit}' "$JOURNAL")"
+OTARGET="$(awk -F'\t' '$1=="backup" {print $6; exit}' "$JOURNAL")"
+if [[ "$NF" == 7 && "$OTARGET" == "" && -n "$BP" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] done row keeps empty original_target, path stays in 7th field"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] backup row fields misaligned: nf=$NF otarget='$OTARGET' bp='$BP'"; FAILED_TESTS+=("no field shift on mark-done")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 53: interrupted transaction recovers via journal backup row"
+new_case 53
+mkdir -p "$HOME/.config/i3"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "first install exits 0"
+SDIR="$HOME/.local/state/void-i3-monochrome"
+JOURNAL="$SDIR/transaction.tsv"
+MANIFEST="$SDIR/manifest.tsv"
+# Simulate a crash mid-transaction: the manifest says in-progress and
+# the deployed config is now the repo one; the journal backup row is
+# the only evidence of the user's original config.
+sed -i $'s/^transaction_state\t.*/transaction_state\tin-progress/' "$MANIFEST"
+printf 'repo i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "--recover exits 0"
+if [[ "$(cat "$HOME/.config/i3/config")" == "user i3 config" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] original user config restored exactly"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] config after recover: $(cat "$HOME/.config/i3/config")"; FAILED_TESTS+=("recover restores original")
+fi
+check_file_exists "$JOURNAL" "journal preserved as evidence after recovery"
+check_file_exists "$MANIFEST" "manifest preserved as evidence after recovery"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 54: state_remove_row_matching compares fields exactly"
+new_case 54
+mkdir -p "$HOME/.local/state/void-i3-monochrome"
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/state.sh
+source "$REPO_DIR/lib/state.sh"
+printf 'deployed\t/home/user/config\tsha1\n' > "$STATE_FILE"
+printf 'deployed\t/home/user/config.backup\tsha2\n' >> "$STATE_FILE"
+printf 'pkg_new\ti3\n' >> "$STATE_FILE"
+state_remove_row_matching deployed /home/user/config
+if ! grep -qF $'deployed\t/home/user/config\tsha1' "$STATE_FILE"; then
+    PASS=$((PASS+1)); echo "[PASS] exact row removed"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] exact row still present"; FAILED_TESTS+=("exact row removed")
+fi
+if grep -qF $'deployed\t/home/user/config.backup\tsha2' "$STATE_FILE"; then
+    PASS=$((PASS+1)); echo "[PASS] same-prefix row kept with all columns"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] same-prefix row lost or altered"; FAILED_TESTS+=("same-prefix row kept")
+fi
+if grep -qF $'pkg_new\ti3' "$STATE_FILE"; then
+    PASS=$((PASS+1)); echo "[PASS] other-key row untouched"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] pkg_new row lost"; FAILED_TESTS+=("other keys kept")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 55: journal_split_row contract under set -e"
+new_case 55
+cat > "$TEST_ROOT/split_contract.sh" <<'EOS'
+#!/usr/bin/env bash
+# Regression guard for the journal_split_row contract: it must return 0
+# for any non-empty line (a bare call under `set -e` must not abort the
+# shell) and 1 for an empty line, with JOURNAL_FIELD_COUNT exposing the
+# RAW tab-separated field count and empty fields preserved in place.
+set -euo pipefail
+# shellcheck source=lib/journal.sh
+source "${1:?repo dir}/lib/journal.sh"
+
+# (a) exact 7-field row with an empty original_target and an empty
+#     trailing backup_path: bare call must succeed and keep alignment.
+journal_split_row $'deploy\t/home/u/.config/i3\tplanned\tyes\tdir\t\t'
+[[ ${JOURNAL_FIELD_COUNT} -eq 7 ]]
+[[ ${JOURNAL_FIELDS[0]} == deploy ]]
+[[ ${JOURNAL_FIELDS[1]} == /home/u/.config/i3 ]]
+[[ ${JOURNAL_FIELDS[2]} == planned && ${JOURNAL_FIELDS[3]} == yes ]]
+[[ ${JOURNAL_FIELDS[4]} == dir ]]
+[[ -z ${JOURNAL_FIELDS[5]} && -z ${JOURNAL_FIELDS[6]} ]]
+
+# (b) empty line returns 1 without aborting the shell (guarded call).
+rc=0
+journal_split_row "" && rc=0 || rc=$?
+[[ "$rc" -eq 1 ]]
+
+# (c) oversized row: field count reflects the raw count, extra slot kept.
+journal_split_row $'a\tb\tc\td\te\tf\tg\th'
+[[ ${JOURNAL_FIELD_COUNT} -eq 8 ]]
+[[ ${JOURNAL_FIELDS[7]} == h ]]
+
+# (d) short row: field count reflects the raw count, missing slots empty.
+journal_split_row $'a\tb\tc'
+[[ ${JOURNAL_FIELD_COUNT} -eq 3 ]]
+[[ -z ${JOURNAL_FIELDS[3]} ]]
+
+echo SPLIT-OK
+EOS
+OUT="$(bash "$TEST_ROOT/split_contract.sh" "$REPO_DIR" 2>&1)"; rc=$?
+check_rc "$rc" 0 "split contract script survives set -e (old contract returned the field count and aborted)"
+if [[ "$OUT" == *SPLIT-OK* ]]; then
+    PASS=$((PASS+1)); echo "[PASS] all journal_split_row assertions held"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] split contract: $OUT"; FAILED_TESTS+=("split contract")
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 56: recovery restores an original dangling symlink"
+new_case 56
+mkdir -p "$HOME/.config/i3"
+ln -s /nowhere/at/all "$HOME/.config/i3/config"
+OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
+# MODE=copy: cp -a cannot write through the dangling symlink, so the
+# first install fails and rolls back — but the backup phase snapshotted
+# the symlink first, so recovery has the evidence it needs.
+check_rc "$rc" 1 "first install fails: cp -a cannot write through a dangling symlink"
+SDIR="$HOME/.local/state/void-i3-monochrome"
+MANIFEST="$SDIR/manifest.tsv"
+# Simulate a crash instead of a clean rollback: transaction left
+# in-progress and the link replaced by a regular file.
+sed -i $'s/^transaction_state\t.*/transaction_state\tin-progress/' "$MANIFEST"
+rm -f "$HOME/.config/i3/config"
+printf 'user i3 config\n' > "$HOME/.config/i3/config"
+OUT="$(run_install --yes --recover --allow-non-void 2>&1)"; rc=$?
+check_rc "$rc" 0 "--recover exits 0 after dangling-symlink crash"
+if [[ -L "$HOME/.config/i3/config" && "$(readlink -- "$HOME/.config/i3/config")" == "/nowhere/at/all" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] original dangling symlink restored"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] config after recover: $(ls -l "$HOME/.config/i3/config" 2>&1)"; FAILED_TESTS+=("dangling symlink restore")
+fi
 finish_case
 
 # ---------------------------------------------------------------

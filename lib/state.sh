@@ -21,7 +21,8 @@ state_get() {
     local line
     line="$(grep -F -m1 "$key"$'\t' "$STATE_FILE" 2>/dev/null)" || return 1
     [[ -n "$line" ]] || return 1
-    printf '%s' "${line#*$'\t'}"
+    # Strip trailing whitespace, carriage returns, and trailing newline before returning
+    printf '%s' "${line#*$'\t'}" | sed 's/[[:space:]]*$//'
 }
 
 state_set() {
@@ -42,7 +43,10 @@ state_add_row() {
     local tmp
     tmp="$(mktemp "${STATE_FILE}.XXXXXX")" || return 1
     if [[ -f "$STATE_FILE" ]]; then
-        cat "$STATE_FILE" > "$tmp"
+        # Drop an exact duplicate of the row before appending (idempotent
+        # add). List keys (pkg_new, service_link, deployed, backup) keep
+        # their multiple rows — only identical rows collapse.
+        grep -v -x -F "$row" "$STATE_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
     else
         : > "$tmp"
     fi
@@ -55,7 +59,23 @@ state_remove_row_matching() {
     [[ -f "$STATE_FILE" ]] || return 0
     local tmp
     tmp="$(mktemp "${STATE_FILE}.XXXXXX")" || return 1
-    grep -v -F "$key"$'\t'"$match" "$STATE_FILE" > "$tmp" 2>/dev/null || true
+    # Compare the first and second TSV fields exactly; keep every other
+    # column of surviving rows untouched. A substring grep would also
+    # drop rows whose second field merely starts with $match (e.g.
+    # removing "deployed\t/home/user/config" must not remove the
+    # same-prefix "deployed\t/home/user/config.backup\t<sha>" row).
+    local line f1 f2
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == *$'\t'* ]]; then
+            f1="${line%%$'\t'*}"
+            f2="${line#*$'\t'}"
+            f2="${f2%%$'\t'*}"
+            if [[ "$f1" == "$key" && "$f2" == "$match" ]]; then
+                continue
+            fi
+        fi
+        printf '%s\n' "$line"
+    done < "$STATE_FILE" > "$tmp"
     mv "$tmp" "$STATE_FILE" && chmod 600 "$STATE_FILE"
 }
 
