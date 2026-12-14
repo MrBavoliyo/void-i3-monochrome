@@ -280,12 +280,12 @@ detect_gpu() {
     [[ -n "$out" ]] || return 1
     local lower
     lower="$(printf '%s\n' "$out" \
-        | grep -iE '(VGA|3D|Display) controller' \
+        | grep -iE '(VGA compatible controller|3D controller|Display controller|SVGA)' \
         | tr '[:upper:]' '[:lower:]')" || true
     [[ -n "$lower" ]] || return 1
     case "$lower" in
         *nvidia*)                            DETECTED_GPU_KIND="nvidia" ;;
-        *amd*|*ati*|*radeon*|*"advanced micro devices"*)
+        *amd/ati*|*"advanced micro devices"*|*radeon*)
                                              DETECTED_GPU_KIND="amd" ;;
         *intel*)                             DETECTED_GPU_KIND="intel" ;;
         *vmware*)                            DETECTED_GPU_KIND="vmware" ;;

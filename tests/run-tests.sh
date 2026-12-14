@@ -1345,24 +1345,24 @@ STUB
 chmod +x "$TEST_BIN/lspci"
 
 # nvidia (multi-GPU host: discrete wins over integrated intel)
-OUT="$(LSPCI_MODE=nvidia run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export LSPCI_MODE=nvidia; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 check_rc "$?" 0 "nvidia install exits 0"
 PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
 [[ "$PKGLINE" == *nvidia* ]] && { PASS=$((PASS+1)); echo "[PASS] nvidia GPU -> nvidia package"; } || { FAIL=$((FAIL+1)); echo "[FAIL] nvidia GPU -> nvidia package"; FAILED_TESTS+=("gpu nvidia pkg"); }
 [[ "$OUT" == *"gpu: nvidia"* ]] && { PASS=$((PASS+1)); echo "[PASS] nvidia detection reported"; } || { FAIL=$((FAIL+1)); echo "[FAIL] nvidia detection reported"; FAILED_TESTS+=("gpu nvidia detect"); }
 
 # amd -> amdgpu + ati drivers
-OUT="$(LSPCI_MODE=amd run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export LSPCI_MODE=amd; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
 [[ "$PKGLINE" == *xf86-video-amdgpu* && "$PKGLINE" == *xf86-video-ati* ]] && { PASS=$((PASS+1)); echo "[PASS] amd GPU -> amdgpu + ati packages"; } || { FAIL=$((FAIL+1)); echo "[FAIL] amd GPU -> amdgpu + ati packages"; FAILED_TESTS+=("gpu amd pkg"); }
 
 # intel -> xf86-video-intel (preserves pre-P3.1 behavior)
-OUT="$(LSPCI_MODE=intel run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export LSPCI_MODE=intel; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
 [[ "$PKGLINE" == *xf86-video-intel* ]] && { PASS=$((PASS+1)); echo "[PASS] intel GPU -> xf86-video-intel"; } || { FAIL=$((FAIL+1)); echo "[FAIL] intel GPU -> xf86-video-intel"; FAILED_TESTS+=("gpu intel pkg"); }
 
 # vmware -> xf86-video-vmware
-OUT="$(LSPCI_MODE=vmware run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export LSPCI_MODE=vmware; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
 [[ "$PKGLINE" == *xf86-video-vmware* ]] && { PASS=$((PASS+1)); echo "[PASS] vmware GPU -> xf86-video-vmware"; } || { FAIL=$((FAIL+1)); echo "[FAIL] vmware GPU -> xf86-video-vmware"; FAILED_TESTS+=("gpu vmware pkg"); }
 
@@ -1377,11 +1377,11 @@ echo "== scenario 66: battery detection via sysfs power_supply"
 new_case 66
 # laptop: BAT0 exists
 mkdir -p "$TEST_ROOT/66/sysroot/class/power_supply/BAT0" "$TEST_ROOT/66/sysroot/class/power_supply/AC"
-HOST_SYSFS="$TEST_ROOT/66/sysroot" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/66/sysroot"; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 [[ "$OUT" == *"battery: BAT0"* ]] && { PASS=$((PASS+1)); echo "[PASS] laptop battery detected (BAT0)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] laptop battery detected"; FAILED_TESTS+=("battery detect"); }
 # desktop: no BAT* device
 mkdir -p "$TEST_ROOT/66/empty/class/power_supply/AC"
-HOST_SYSFS="$TEST_ROOT/66/empty" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/66/empty"; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 [[ "$OUT" == *"battery: none"* ]] && { PASS=$((PASS+1)); echo "[PASS] desktop reports no battery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] desktop reports no battery"; FAILED_TESTS+=("battery none"); }
 unset HOST_SYSFS
 finish_case
@@ -1405,12 +1405,12 @@ STUB
 chmod +x "$TEST_BIN/systemd-detect-virt"
 mkdir -p "$TEST_ROOT/67/vbox/class/dmi/id"
 printf 'VirtualBox\n' > "$TEST_ROOT/67/vbox/class/dmi/id/product_name"
-HOST_SYSFS="$TEST_ROOT/67/vbox" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/67/vbox"; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 [[ "$OUT" == *"virtualization: VirtualBox"* ]] && { PASS=$((PASS+1)); echo "[PASS] DMI fallback detects VirtualBox"; } || { FAIL=$((FAIL+1)); echo "[FAIL] DMI fallback detects VirtualBox"; FAILED_TESTS+=("virt dmi"); }
 # bare metal both ways -> none
 mkdir -p "$TEST_ROOT/67/bare/class/dmi/id"
 printf 'Precision 5530\n' > "$TEST_ROOT/67/bare/class/dmi/id/product_name"
-HOST_SYSFS="$TEST_ROOT/67/bare" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+OUT="$(export HOST_SYSFS="$TEST_ROOT/67/bare"; run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
 [[ "$OUT" == *"virtualization: none"* ]] && { PASS=$((PASS+1)); echo "[PASS] bare metal reports no virtualization"; } || { FAIL=$((FAIL+1)); echo "[FAIL] bare metal reports no virtualization"; FAILED_TESTS+=("virt bare"); }
 unset HOST_SYSFS
 finish_case
