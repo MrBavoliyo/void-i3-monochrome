@@ -988,6 +988,28 @@ rollback() {
             fi
         fi
     done
+    # Record package ownership on the failure path, too: without this the
+    # net-new packages stay installed while the manifest is reset by the
+    # next run, and a retry re-classifies them as pre-existing — a
+    # permanent ownership leak. The full classification (pre-existing AND
+    # net-new) is written so the failed manifest is a complete ownership
+    # record for inspection/recovery. Rows are idempotent (state_add_row
+    # collapses exact duplicates), so re-adding after a later successful
+    # run is safe. Skipped when the pre-existing snapshot was never taken
+    # (signal before main reached it).
+    if [[ -n "${PREEXISTING_PACKAGES[*]+set}" ]]; then
+        ensure_state_dir
+        local pkg
+        local -a rollback_pkgs=()
+        mapfile -t rollback_pkgs < <(package_list)
+        for pkg in "${rollback_pkgs[@]}"; do
+            if [[ " ${PREEXISTING_PACKAGES[*]} " == *" $pkg "* ]]; then
+                state_add_row "pkg_preexisted"$'\t'"$pkg"
+            elif package_installed "$pkg"; then
+                state_add_row "pkg_new"$'\t'"$pkg"
+            fi
+        done
+    fi
     # mark the transaction failed; keep the manifest for inspection/recovery
     ensure_state_dir
     if [[ -f "$STATE_FILE" ]]; then
@@ -1059,8 +1081,11 @@ print_first_steps() {
 begin_transaction() {
     ensure_state_dir
     journal_init
-    # Preserve prior backup ownership across the wipe (upgrades).
-    if [[ -f "$STATE_FILE" ]] && [[ "$(state_transaction_state 2>/dev/null || true)" == "complete" ]]; then
+    # Preserve prior backup ownership and package ownership across the wipe
+    # (upgrades AND retries after a failure: a failed or in-progress manifest
+    # still records what this project installed, so a retry must not
+    # re-classify its packages as pre-existing).
+    if [[ -f "$STATE_FILE" ]]; then
         PREV_BACKUP_DIR="$(state_backup_dir 2>/dev/null || true)"
         PREV_BACKUP_HISTORY="$(state_backup_history 2>/dev/null || true)"
         # capture previous package ownership so it survives upgrades

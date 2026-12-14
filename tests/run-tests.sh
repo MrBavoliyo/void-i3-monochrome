@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  57-scenario test suite — temp HOME, mocked commands
+#  59-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -1032,6 +1032,80 @@ check_grep "$HOME/.config/polybar/launch.sh" "old-launch" "untouched launch.sh s
 # mode-only change inside a directory snapshot survives entry-level restore
 M="$(stat -c '%a' "$HOME/.config/polybar/themes/user.ini" 2>/dev/null)"
 [[ "$M" == "600" ]] && { PASS=$((PASS+1)); echo "[PASS] chmod 600 survived directory restore (nested)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] chmod 600 survived directory restore (nested) (got mode '$M')"; FAILED_TESTS+=("nested dir mode preservation"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 59: failed install records package ownership; retry preserves it"
+new_case 59
+# State-aware package stubs: installed.list is ground truth for what is
+# installed. xbps-install records successes; xbps-remove removes them.
+# (Every other scenario uses the always-installed defaults, so this is
+# the only test that exercises real package transactions.)
+export PKG_LIST="$HOME/installed.list"
+printf 'polybar\n' > "$PKG_LIST"    # simulate a package the user already had
+cat > "$TEST_BIN/xbps-install" <<'STUB'
+#!/usr/bin/env bash
+# fail fast if FORCE_FAIL_PKG is among the requested packages
+for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    if [[ -n "${FORCE_FAIL_PKG:-}" && "$a" == "$FORCE_FAIL_PKG" ]]; then
+        echo "simulated failure for $a" >&2; exit 1
+    fi
+done
+for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    grep -qxF "$a" "$PKG_LIST" 2>/dev/null || echo "$a" >> "$PKG_LIST"
+done
+echo "install ok: $*"
+STUB
+cat > "$TEST_BIN/xbps-query" <<'STUB'
+#!/usr/bin/env bash
+# "-p pkgver <pkg>" succeeds only for packages listed in installed.list
+if [[ "${1:-}" == "-p" && "${2:-}" == "pkgver" ]]; then
+    grep -qxF "${3:-}" "$PKG_LIST" 2>/dev/null && { echo "1.2.3-1"; exit 0; }
+    exit 1
+fi
+exit 0
+STUB
+cat > "$TEST_BIN/xbps-remove" <<'STUB'
+#!/usr/bin/env bash
+for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    [[ -f "$PKG_LIST" ]] || continue
+    grep -vxF "$a" "$PKG_LIST" > "$PKG_LIST.tmp" 2>/dev/null || true
+    mv "$PKG_LIST.tmp" "$PKG_LIST"
+done
+exit 0
+STUB
+chmod +x "$TEST_BIN/xbps-install" "$TEST_BIN/xbps-query" "$TEST_BIN/xbps-remove"
+
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+STATE_DIR="$HOME/.local/state/void-i3-monochrome"
+
+# Phase A: install fails at rofi (3rd required package). i3 installs
+# successfully first; rollback must record it as net-new ownership.
+FORCE_FAIL_PKG="rofi" run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 1 "failed install exits 1"
+grep -qxF "i3" "$PKG_LIST" && { PASS=$((PASS+1)); echo "[PASS] i3 installed despite later failure"; } || { FAIL=$((FAIL+1)); echo "[FAIL] i3 installed despite later failure"; FAILED_TESTS+=("i3 installed on failed run"); }
+grep -q $'^pkg_new\ti3$' "$STATE" && { PASS=$((PASS+1)); echo "[PASS] rollback records pkg_new ownership for i3"; } || { FAIL=$((FAIL+1)); echo "[FAIL] rollback records pkg_new ownership for i3"; FAILED_TESTS+=("pkg_new recorded on rollback"); }
+grep -q $'^pkg_preexisted\tpolybar$' "$STATE" && { PASS=$((PASS+1)); echo "[PASS] pre-existing polybar classified pkg_preexisted"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pre-existing polybar classified pkg_preexisted"; FAILED_TESTS+=("pkg_preexisted recorded"); }
+grep -q $'^transaction_state\tfailed$' "$STATE" && { PASS=$((PASS+1)); echo "[PASS] failed transaction marked failed"; } || { FAIL=$((FAIL+1)); echo "[FAIL] failed transaction marked failed"; FAILED_TESTS+=("failed state on rollback"); }
+[[ -f "$STATE_DIR/manifest.failed.tsv" ]] && grep -q $'^pkg_new\ti3$' "$STATE_DIR/manifest.failed.tsv" \
+    && { PASS=$((PASS+1)); echo "[PASS] failed-manifest copy carries ownership rows"; } \
+    || { FAIL=$((FAIL+1)); echo "[FAIL] failed-manifest copy carries ownership rows"; FAILED_TESTS+=("failed manifest copy"); }
+
+# Phase B: retry succeeds; ownership must survive the retry (no leak:
+# i3 stays pkg_new, not re-classified as pre-existing).
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "retry after failure exits 0"
+grep -q $'^transaction_state\tcomplete$' "$STATE" && { PASS=$((PASS+1)); echo "[PASS] retry completes transaction"; } || { FAIL=$((FAIL+1)); echo "[FAIL] retry completes transaction"; FAILED_TESTS+=("retry completes"); }
+grep -q $'^pkg_new\ti3$' "$STATE" && { PASS=$((PASS+1)); echo "[PASS] pkg_new ownership preserved across retry"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pkg_new ownership preserved across retry"; FAILED_TESTS+=("ownership preserved across retry"); }
+
+# Phase C: uninstall --remove-packages removes only net-new packages.
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/uninstall.sh" --yes --remove-packages >/dev/null 2>&1; rc=$?
+check_rc "$rc" 0 "uninstall --remove-packages exits 0"
+! grep -qxF "i3" "$PKG_LIST" && { PASS=$((PASS+1)); echo "[PASS] net-new i3 removed by uninstall"; } || { FAIL=$((FAIL+1)); echo "[FAIL] net-new i3 removed by uninstall"; FAILED_TESTS+=("i3 removed"); }
+grep -qxF "polybar" "$PKG_LIST" && { PASS=$((PASS+1)); echo "[PASS] pre-existing polybar kept"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pre-existing polybar kept"; FAILED_TESTS+=("polybar kept"); }
 finish_case
 
 # ---------------------------------------------------------------
