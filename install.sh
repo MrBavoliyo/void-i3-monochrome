@@ -23,6 +23,7 @@ YES=false
 WITH_OPTIONAL=false
 WITH_HARDWARE=false
 WITH_AUDIO=false
+GPU_DRIVER_OVERRIDE=""
 NO_VERIFY=false
 ALLOW_NON_VOID=false
 RECOVER=false
@@ -34,6 +35,13 @@ BACKED_UP_PATHS=()          # relative paths backed up this run
 CREATED_SERVICE_LINKS=()    # links created this run
 BACKUP_DIR=""
 PREV_NEW_PACKAGES=()          # packages owned as net-new in the previous complete install
+
+# Hardware detection results (populated by detect_hardware)
+DETECTED_BATTERY=false        # true when a BAT* power supply exists
+DETECTED_BATTERY_DEV=""       # first battery device name (e.g. BAT0)
+DETECTED_VIRT=""              # virtualization type (systemd-detect-virt/DMI); "" = bare metal
+DETECTED_GPU_KIND=""          # intel|amd|nvidia|vmware|virtio|hyperv|unknown|"" (undetected)
+HARDWARE_PACKAGES=()          # resolved hardware package list (filled by resolve_hardware_packages)
 PREV_PREEXISTING_PACKAGES=() # packages owned as pre-existing in the previous complete install
 # Previous manifest's deployed-file fingerprints, captured by
 # begin_transaction BEFORE it wipes STATE_FILE, so backup_existing can
@@ -60,8 +68,11 @@ Options:
   --yes, -y           Non-interactive (accept defaults)
   --dry-run, -n       Print what would happen; change nothing
   --with-optional     Also install optional extras (zathura, fastfetch, ...)
-  --with-hardware     Also install hardware-specific packages (Intel/libinput)
+  --with-hardware     Also install hardware-specific packages (GPU driver
+                      auto-detected via lspci; see --gpu-driver)
   --with-audio        Also install the audio stack (pipewire, wireplumber)
+  --gpu-driver=KIND   Force the GPU driver family instead of detection:
+                      intel | amd | nvidia | vmware | virtio | hyperv
   --no-verify         Skip the post-install verification step
   --recover           Recover an interrupted transaction before installing
   --version, -v       Print the script version and exit
@@ -87,6 +98,7 @@ for arg in "$@"; do
         --with-optional) WITH_OPTIONAL=true ;;
         --with-hardware) WITH_HARDWARE=true ;;
         --with-audio) WITH_AUDIO=true ;;
+        --gpu-driver=*) GPU_DRIVER_OVERRIDE="${arg#*=}" ;;
         --no-verify)  NO_VERIFY=true ;;
         --recover)    RECOVER=true ;;
         --allow-non-void) ALLOW_NON_VOID=true ;;
@@ -98,6 +110,13 @@ done
 
 if [[ -n "$MODE" && "$MODE" != "copy" && "$MODE" != "symlink" ]]; then
     die "Invalid mode: $MODE (expected copy or symlink)"
+fi
+
+if [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+    case "$GPU_DRIVER_OVERRIDE" in
+        intel|amd|nvidia|vmware|virtio|hyperv) : ;;
+        *) die "Invalid --gpu-driver: $GPU_DRIVER_OVERRIDE (expected intel|amd|nvidia|vmware|virtio|hyperv)" ;;
+    esac
 fi
 
 do_log
@@ -203,6 +222,100 @@ preflight_checks() {
         die "Only ${free_gb}GB free on $HOME — need at least 2GB for backups and deployments"
     fi
     success "Disk space OK on $HOME (${free_gb}GB free)"
+}
+
+# ---------- Hardware detection (P3.1) ----------
+# All detection is best-effort: a missing tool or sysfs node leaves the
+# result empty instead of failing the install. HOST_SYSFS overrides the
+# sysfs root (used by the test suite); it defaults to /sys.
+
+# Sets DETECTED_BATTERY/DETECTED_BATTERY_DEV from the first BAT* device
+# under /sys/class/power_supply. Returns 0 when a battery exists.
+detect_battery() {
+    DETECTED_BATTERY=false
+    DETECTED_BATTERY_DEV=""
+    local dev
+    for dev in "${HOST_SYSFS:-/sys}"/class/power_supply/BAT*; do
+        [[ -d "$dev" ]] || continue
+        DETECTED_BATTERY=true
+        DETECTED_BATTERY_DEV="${dev##*/}"
+        return 0
+    done
+    return 1
+}
+
+# Virtualization: systemd-detect-virt when available, DMI product_name as
+# fallback. Sets DETECTED_VIRT to a label, or leaves it "" for bare metal.
+detect_virtualization() {
+    DETECTED_VIRT=""
+    if command -v systemd-detect-virt >/dev/null 2>&1; then
+        local out rc=0
+        out="$(systemd-detect-virt 2>/dev/null)" || rc=$?
+        if [[ "$rc" -eq 0 && -n "$out" && "$out" != "none" ]]; then
+            DETECTED_VIRT="$out"
+            return 0
+        fi
+    fi
+    local dmi="${HOST_SYSFS:-/sys}/class/dmi/id/product_name"
+    if [[ -r "$dmi" ]]; then
+        local name
+        name="$(head -n1 -- "$dmi" 2>/dev/null | tr -d '\n' || true)"
+        if [[ "$name" =~ Virtual|VMware|KVM|QEMU|Bochs|Xen|HVM ]]; then
+            DETECTED_VIRT="$name"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# GPU vendor via lspci display-controller entries. Sets DETECTED_GPU_KIND
+# to intel|amd|nvidia|vmware|virtio|hyperv|unknown, or "" when lspci is
+# absent or finds no display controller. On multi-GPU hosts the discrete
+# vendor wins (check order: nvidia, amd, intel).
+detect_gpu() {
+    DETECTED_GPU_KIND=""
+    command -v lspci >/dev/null 2>&1 || return 1
+    local out
+    out="$(lspci -nn 2>/dev/null)" || return 1
+    [[ -n "$out" ]] || return 1
+    local lower
+    lower="$(printf '%s\n' "$out" \
+        | grep -iE '(VGA|3D|Display) controller' \
+        | tr '[:upper:]' '[:lower:]')" || true
+    [[ -n "$lower" ]] || return 1
+    case "$lower" in
+        *nvidia*)                            DETECTED_GPU_KIND="nvidia" ;;
+        *amd*|*ati*|*radeon*|*"advanced micro devices"*)
+                                             DETECTED_GPU_KIND="amd" ;;
+        *intel*)                             DETECTED_GPU_KIND="intel" ;;
+        *vmware*)                            DETECTED_GPU_KIND="vmware" ;;
+        *virtio*|*"red hat"*|*qemu*)         DETECTED_GPU_KIND="virtio" ;;
+        *microsoft*|*hyperv*)                DETECTED_GPU_KIND="hyperv" ;;
+        *)                                   DETECTED_GPU_KIND="unknown" ;;
+    esac
+    return 0
+}
+
+# Resolve the hardware package list from detection results (or the
+# --gpu-driver override). Unknown/virtio/hyperv GPUs need no extra package:
+# kernel modesetting plus mesa-dri covers them.
+resolve_hardware_packages() {
+    HARDWARE_PACKAGES=()
+    case "$DETECTED_GPU_KIND" in
+        intel)  HARDWARE_PACKAGES+=(xf86-video-intel) ;;
+        amd)    HARDWARE_PACKAGES+=(xf86-video-amdgpu xf86-video-ati) ;;
+        nvidia) HARDWARE_PACKAGES+=(nvidia) ;;
+        vmware) HARDWARE_PACKAGES+=(xf86-video-vmware) ;;
+        *)      : ;;
+    esac
+}
+
+# Run all detection and report what was found. Best-effort throughout.
+detect_hardware() {
+    detect_battery || true
+    detect_virtualization || true
+    detect_gpu || true
+    info "Hardware detection -> battery: $( [[ "$DETECTED_BATTERY" == true ]] && echo "$DETECTED_BATTERY_DEV" || echo none ) | virtualization: ${DETECTED_VIRT:-none} | gpu: ${DETECTED_GPU_KIND:-undetected}"
 }
 
 acquire_lock() {
@@ -429,8 +542,11 @@ package_list() {
     if $WITH_OPTIONAL; then
         while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(packages_for optional)"
     fi
-    if $WITH_HARDWARE; then
-        while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(packages_for hardware)"
+    if $WITH_HARDWARE || [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+        local pkg
+        for pkg in "${HARDWARE_PACKAGES[@]}"; do
+            [[ -n "$pkg" ]] && list+=("$pkg")
+        done
     fi
     if $WITH_AUDIO; then
         while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(audio_packages)"
@@ -1276,6 +1392,22 @@ main() {
     check_user
     preflight_checks
     select_mode
+
+    # Hardware detection for --with-hardware / --gpu-driver (read-only,
+    # safe in dry-run: it mutates no state).
+    if $WITH_HARDWARE || [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+        if [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+            DETECTED_GPU_KIND="$GPU_DRIVER_OVERRIDE"
+            info "GPU driver overridden via --gpu-driver: $DETECTED_GPU_KIND"
+        else
+            detect_hardware
+        fi
+        resolve_hardware_packages
+        if [[ ${#HARDWARE_PACKAGES[@]} -eq 0 ]]; then
+            warn "No GPU driver packages resolved (gpu: ${DETECTED_GPU_KIND:-undetected}) — nothing extra to install. Override with --gpu-driver=KIND."
+        fi
+    fi
+
     acquire_lock
 
     # recovery gate (read-only in dry-run: warn but do not mutate)

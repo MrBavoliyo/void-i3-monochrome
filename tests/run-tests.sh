@@ -1329,6 +1329,111 @@ fi
 finish_case
 
 # ---------------------------------------------------------------
+echo "== scenario 65: GPU detection via lspci drives --with-hardware packages"
+new_case 65
+cat > "$TEST_BIN/lspci" <<'STUB'
+#!/usr/bin/env bash
+case "${LSPCI_MODE:-nvidia}" in
+    nvidia) echo "00:02.0 VGA compatible controller [0300]: Intel Corporation HD Graphics 620 [8086:5917] (rev 02)
+01:00.0 3D controller [0302]: NVIDIA Corporation GP107M [GeForce GTX 1050 Mobile] [10de:1c91] (rev a1)" ;;
+    amd)    echo "01:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Baffin [1002:666F]" ;;
+    intel)  echo "00:02.0 VGA compatible controller [0300]: Intel Corporation HD Graphics 620 [8086:5917] (rev 02)" ;;
+    vmware) echo "00:02.0 VGA compatible controller [0300]: VMware SVGA 3D [15ad:0750]" ;;
+    empty)  : ;;
+esac
+STUB
+chmod +x "$TEST_BIN/lspci"
+
+# nvidia (multi-GPU host: discrete wins over integrated intel)
+OUT="$(LSPCI_MODE=nvidia run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+check_rc "$?" 0 "nvidia install exits 0"
+PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
+[[ "$PKGLINE" == *nvidia* ]] && { PASS=$((PASS+1)); echo "[PASS] nvidia GPU -> nvidia package"; } || { FAIL=$((FAIL+1)); echo "[FAIL] nvidia GPU -> nvidia package"; FAILED_TESTS+=("gpu nvidia pkg"); }
+[[ "$OUT" == *"gpu: nvidia"* ]] && { PASS=$((PASS+1)); echo "[PASS] nvidia detection reported"; } || { FAIL=$((FAIL+1)); echo "[FAIL] nvidia detection reported"; FAILED_TESTS+=("gpu nvidia detect"); }
+
+# amd -> amdgpu + ati drivers
+OUT="$(LSPCI_MODE=amd run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
+[[ "$PKGLINE" == *xf86-video-amdgpu* && "$PKGLINE" == *xf86-video-ati* ]] && { PASS=$((PASS+1)); echo "[PASS] amd GPU -> amdgpu + ati packages"; } || { FAIL=$((FAIL+1)); echo "[FAIL] amd GPU -> amdgpu + ati packages"; FAILED_TESTS+=("gpu amd pkg"); }
+
+# intel -> xf86-video-intel (preserves pre-P3.1 behavior)
+OUT="$(LSPCI_MODE=intel run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
+[[ "$PKGLINE" == *xf86-video-intel* ]] && { PASS=$((PASS+1)); echo "[PASS] intel GPU -> xf86-video-intel"; } || { FAIL=$((FAIL+1)); echo "[FAIL] intel GPU -> xf86-video-intel"; FAILED_TESTS+=("gpu intel pkg"); }
+
+# vmware -> xf86-video-vmware
+OUT="$(LSPCI_MODE=vmware run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
+[[ "$PKGLINE" == *xf86-video-vmware* ]] && { PASS=$((PASS+1)); echo "[PASS] vmware GPU -> xf86-video-vmware"; } || { FAIL=$((FAIL+1)); echo "[FAIL] vmware GPU -> xf86-video-vmware"; FAILED_TESTS+=("gpu vmware pkg"); }
+
+# no display controller found -> warn, install nothing extra, still exit 0
+OUT="$(LSPCI_MODE=empty run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+check_rc "$?" 0 "undetected GPU still exits 0"
+[[ "$OUT" == *"gpu: undetected"* && "$OUT" == *"No GPU driver packages resolved"* ]] && { PASS=$((PASS+1)); echo "[PASS] undetected GPU warns and proceeds"; } || { FAIL=$((FAIL+1)); echo "[FAIL] undetected GPU warns and proceeds"; FAILED_TESTS+=("gpu undetected"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 66: battery detection via sysfs power_supply"
+new_case 66
+# laptop: BAT0 exists
+mkdir -p "$TEST_ROOT/66/sysroot/class/power_supply/BAT0" "$TEST_ROOT/66/sysroot/class/power_supply/AC"
+HOST_SYSFS="$TEST_ROOT/66/sysroot" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+[[ "$OUT" == *"battery: BAT0"* ]] && { PASS=$((PASS+1)); echo "[PASS] laptop battery detected (BAT0)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] laptop battery detected"; FAILED_TESTS+=("battery detect"); }
+# desktop: no BAT* device
+mkdir -p "$TEST_ROOT/66/empty/class/power_supply/AC"
+HOST_SYSFS="$TEST_ROOT/66/empty" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+[[ "$OUT" == *"battery: none"* ]] && { PASS=$((PASS+1)); echo "[PASS] desktop reports no battery"; } || { FAIL=$((FAIL+1)); echo "[FAIL] desktop reports no battery"; FAILED_TESTS+=("battery none"); }
+unset HOST_SYSFS
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 67: virtualization detection (systemd-detect-virt + DMI fallback)"
+new_case 67
+# systemd-detect-virt reports kvm
+cat > "$TEST_BIN/systemd-detect-virt" <<'STUB'
+#!/usr/bin/env bash
+echo "kvm"
+STUB
+chmod +x "$TEST_BIN/systemd-detect-virt"
+OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+[[ "$OUT" == *"virtualization: kvm"* ]] && { PASS=$((PASS+1)); echo "[PASS] systemd-detect-virt reports kvm"; } || { FAIL=$((FAIL+1)); echo "[FAIL] systemd-detect-virt reports kvm"; FAILED_TESTS+=("virt kvm"); }
+# bare metal per systemd-detect-virt, but DMI says VirtualBox -> fallback wins
+cat > "$TEST_BIN/systemd-detect-virt" <<'STUB'
+#!/usr/bin/env bash
+exit 1
+STUB
+chmod +x "$TEST_BIN/systemd-detect-virt"
+mkdir -p "$TEST_ROOT/67/vbox/class/dmi/id"
+printf 'VirtualBox\n' > "$TEST_ROOT/67/vbox/class/dmi/id/product_name"
+HOST_SYSFS="$TEST_ROOT/67/vbox" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+[[ "$OUT" == *"virtualization: VirtualBox"* ]] && { PASS=$((PASS+1)); echo "[PASS] DMI fallback detects VirtualBox"; } || { FAIL=$((FAIL+1)); echo "[FAIL] DMI fallback detects VirtualBox"; FAILED_TESTS+=("virt dmi"); }
+# bare metal both ways -> none
+mkdir -p "$TEST_ROOT/67/bare/class/dmi/id"
+printf 'Precision 5530\n' > "$TEST_ROOT/67/bare/class/dmi/id/product_name"
+HOST_SYSFS="$TEST_ROOT/67/bare" OUT="$(run_install --yes --no-verify --allow-non-void --with-hardware 2>&1)"
+[[ "$OUT" == *"virtualization: none"* ]] && { PASS=$((PASS+1)); echo "[PASS] bare metal reports no virtualization"; } || { FAIL=$((FAIL+1)); echo "[FAIL] bare metal reports no virtualization"; FAILED_TESTS+=("virt bare"); }
+unset HOST_SYSFS
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 68: --gpu-driver override and validation"
+new_case 68
+# override installs the driver without needing lspci at all
+OUT="$(run_install --yes --no-verify --allow-non-void --gpu-driver=nvidia 2>&1)"
+check_rc "$?" 0 "--gpu-driver=nvidia exits 0"
+PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
+[[ "$PKGLINE" == *nvidia* ]] && { PASS=$((PASS+1)); echo "[PASS] --gpu-driver override installs driver package"; } || { FAIL=$((FAIL+1)); echo "[PASS] --gpu-driver override installs driver package"; FAILED_TESTS+=("gpu override pkg"); }
+[[ "$OUT" == *"GPU driver overridden via --gpu-driver: nvidia"* ]] && { PASS=$((PASS+1)); echo "[PASS] override reported in output"; } || { FAIL=$((FAIL+1)); echo "[FAIL] override reported in output"; FAILED_TESTS+=("gpu override report"); }
+# invalid driver family fails fast
+run_install --yes --no-verify --allow-non-void --gpu-driver=bogus >/dev/null 2>&1
+check_rc "$?" 1 "invalid --gpu-driver fails"
+# override without --with-hardware still installs (override implies intent)
+OUT="$(run_install --yes --no-verify --allow-non-void --gpu-driver=vmware 2>&1)"
+PKGLINE="$(printf '%s\n' "$OUT" | grep 'Installing packages:' || true)"
+[[ "$PKGLINE" == *xf86-video-vmware* ]] && { PASS=$((PASS+1)); echo "[PASS] override works without --with-hardware"; } || { FAIL=$((FAIL+1)); echo "[FAIL] override works without --with-hardware"; FAILED_TESTS+=("gpu override noflag"); }
+finish_case
+
+# ---------------------------------------------------------------
 echo
 echo "=================================================="
 echo "  RESULTS: $PASS passed, $FAIL failed"
