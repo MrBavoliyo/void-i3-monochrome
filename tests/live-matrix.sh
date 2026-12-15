@@ -13,6 +13,21 @@ BIN="$ROOT/bin"; mkdir -p "$BIN"
 printf '#!/bin/sh\nexit 0\n' > "$BIN/xbps-install"
 printf '#!/bin/sh\nexit 0\n' > "$BIN/xbps-query"
 printf '#!/bin/sh\nexec "$@"\n' > "$BIN/sudo"
+
+# Hermeticity: verify.sh hard-fails when these session executables are
+# absent, and CI runners lack the full desktop stack. Stub only what the
+# host is missing, so real desktops still exercise real binaries.
+for stub_cmd in i3 i3lock startx dbus-run-session xauth; do
+    command -v "$stub_cmd" >/dev/null 2>&1 \
+        || printf '#!/bin/sh\nexit 0\n' > "$BIN/$stub_cmd"
+done
+# Font check: fc-match must resolve a nerd font; stub when absent or
+# when the host has no nerd fonts installed.
+if ! font_out="$(fc-match "JetBrainsMono Nerd Font" 2>/dev/null)" \
+    || ! grep -qi nerd <<<"$font_out"; then
+    printf '#!/bin/sh\necho "JetBrainsMonoNerdFont-Regular: JetBrains Mono Nerd Font"\n' > "$BIN/fc-match"
+fi
+
 chmod +x "$BIN"/*
 export PATH="$BIN:$PATH"
 
