@@ -66,6 +66,16 @@ STUB
 exit 0
 STUB
 
+    # Desktop-session executables verify.sh hard-fails on when absent:
+    # stub them so the suite is hermetic on hosts without a full desktop
+    # (e.g. GitHub Actions ubuntu-latest).
+    for stub_cmd in i3lock startx dbus-run-session xauth; do
+        cat > "$bin/$stub_cmd" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+    done
+
     # polybar: succeed when called with a config (runtime would hang; stub short-circuits)
     cat > "$bin/polybar" <<'STUB'
 #!/usr/bin/env bash
