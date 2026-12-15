@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  64-scenario test suite — temp HOME, mocked commands
+#  76-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -143,6 +143,9 @@ check_symlink() {
 
 ORIG_HOME="$HOME"
 ORIG_PATH="$PATH"
+# Absolute interpreter path: `PATH=x cmd` looks cmd up with the NEW PATH,
+# so restricted-PATH tests must invoke interpreters by absolute path.
+BASH_ABS="$(command -v bash)"
 
 # ---------------------------------------------------------------
 echo "== scenario 1: --help prints usage"
@@ -1609,6 +1612,112 @@ OUT="$(AUDIO_BACKEND=pulseaudio HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" 
 # without override, verify.sh still emits an audio section (value is host-dependent)
 OUT="$(HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
 [[ "$OUT" == *"--- Audio backend ---"* ]] && { PASS=$((PASS+1)); echo "[PASS] verify.sh audio section present"; } || { FAIL=$((FAIL+1)); echo "[FAIL] verify.sh audio section"; FAILED_TESTS+=("verify audio section"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 74: i3 startup guards + power keys (static assertions)"
+new_case 74
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+CFG="$HOME/.config/i3/config"
+# launch.sh existence guard (i3 hands the rest of the line to sh -c)
+check_grep "$CFG" '[ -x "$HOME/.config/polybar/launch.sh" ] && exec "$HOME/.config/polybar/launch.sh"' "polybar launch guarded by existence check"
+# per-tool dependency guards
+check_grep "$CFG" 'command -v feh' "feh wallpaper exec guarded"
+check_grep "$CFG" 'command -v i3lock' "i3lock bind guarded"
+check_grep "$CFG" 'command -v i3-nagbar' "i3-nagbar exit bind guarded"
+check_grep "$CFG" 'command -v picom' "picom daemon exec guarded"
+check_grep "$CFG" 'command -v dunst' "dunst daemon exec guarded"
+# xset guarded on all three DPMS/blank lines
+NXSET="$(grep -cF 'command -v xset' "$CFG")"
+[[ "$NXSET" == "3" ]] && { PASS=$((PASS+1)); echo "[PASS] all 3 xset execs guarded"; } || { FAIL=$((FAIL+1)); echo "[FAIL] xset guards found: $NXSET (want 3)"; FAILED_TESTS+=("xset guards"); }
+# duplicate-daemon prevention on both long-running daemons
+check_grep "$CFG" 'pgrep -x picom' "picom duplicate-instance guard present"
+check_grep "$CFG" 'pgrep -x dunst' "dunst duplicate-instance guard present"
+# power keys use loginctl (Void runs elogind, no systemctl)
+check_grep "$CFG" 'loginctl suspend' "suspend key bound to loginctl"
+check_grep "$CFG" 'loginctl poweroff' "poweroff key bound to loginctl"
+# launch.sh itself guards on polybar presence
+check_grep "$REPO_DIR/polybar/.config/polybar/launch.sh" 'command -v polybar' "launch.sh guards on polybar presence"
+# verify.sh reports the startup-dependency picture
+OUT="$(HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
+[[ "$OUT" == *"--- Startup dependencies ---"* ]] && { PASS=$((PASS+1)); echo "[PASS] verify.sh startup-deps section present"; } || { FAIL=$((FAIL+1)); echo "[FAIL] verify.sh startup-deps section"; FAILED_TESTS+=("verify startup-deps section"); }
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 75: launch.sh degrades without polybar, launches with it"
+new_case 75
+# A: polybar absent -> informative stderr message, rc 0, no bar.
+#    launch.sh needs no external tool before the guard (mkdir failure is
+#    tolerated: set -u only), so an empty PATH suffices.
+mkdir -p "$TEST_BIN/empty"
+OUT="$(PATH="$TEST_BIN/empty" "$BASH_ABS" "$REPO_DIR/polybar/.config/polybar/launch.sh" 2>&1)"
+check_rc "$?" 0 "launch.sh exits 0 when polybar absent"
+[[ "$OUT" == *"polybar not installed"* ]] && { PASS=$((PASS+1)); echo "[PASS] missing-polybar message on stderr"; } || { FAIL=$((FAIL+1)); echo "[FAIL] missing-polybar message (got: $OUT)"; FAILED_TESTS+=("launch.sh no-polybar message"); }
+# B: polybar present -> bar started, PID file written, then cleaned up.
+export MARKER_FILE="$TEST_ROOT/75/marker"
+cat > "$TEST_BIN/polybar" <<'STUB'
+#!/usr/bin/env bash
+echo "ran: $*" >> "$MARKER_FILE"
+sleep 30
+STUB
+chmod +x "$TEST_BIN/polybar"
+bash "$REPO_DIR/polybar/.config/polybar/launch.sh" >/dev/null 2>&1 &
+launch_pid=$!
+for _ in $(seq 1 50); do [[ -f "$MARKER_FILE" ]] && break; sleep 0.1; done
+if [[ -f "$MARKER_FILE" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] polybar launched when present"
+    grep -qF 'ran: -c' "$MARKER_FILE" && { PASS=$((PASS+1)); echo "[PASS] polybar invoked with config"; } || { FAIL=$((FAIL+1)); echo "[FAIL] polybar invocation args"; FAILED_TESTS+=("polybar -c invocation"); }
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] polybar not launched"; FAILED_TESTS+=("launch.sh starts polybar")
+fi
+if [[ -f "$HOME/.cache/polybar-main.pid" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] pid file written for running bar"
+    kill "$(cat "$HOME/.cache/polybar-main.pid")" 2>/dev/null
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] pid file missing"; FAILED_TESTS+=("launch.sh pid file")
+fi
+wait "$launch_pid" 2>/dev/null
+unset MARKER_FILE
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 76: duplicate-daemon guard suppresses second picom"
+new_case 76
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+CFG="$HOME/.config/i3/config"
+# Extract the guard exactly as i3 will run it (rest of exec line -> sh -c).
+PICOM_GUARD="$(sed -n "s/^exec --no-startup-id sh -c '\(command -v picom[^']*\)'.*/\1/p" "$CFG")"
+if [[ -n "$PICOM_GUARD" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] picom guard extracted from deployed config"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] picom guard extraction"; FAILED_TESTS+=("guard extraction"); finish_case
+fi
+COUNTER="$HOME/picom-runs"
+export COUNTER
+# Direct-shebang stub: `#!/usr/bin/env bash` would leave comm="bash" and
+# defeat the pgrep -x identity check below (same trap as the audio stubs).
+printf '#!%s\n' "$BASH_ABS" > "$TEST_BIN/picom"
+cat >> "$TEST_BIN/picom" <<'STUB'
+echo run >> "$COUNTER"
+printf '%s\n' "$$" > "$COUNTER.pid"
+sleep 30
+STUB
+chmod +x "$TEST_BIN/picom"
+# First invocation: no picom running -> guard starts it.
+sh -c "$PICOM_GUARD" &
+for _ in $(seq 1 50); do [[ -f "$COUNTER" ]] && break; sleep 0.1; done
+[[ -f "$COUNTER" ]] && { PASS=$((PASS+1)); echo "[PASS] guard starts picom when none running"; } || { FAIL=$((FAIL+1)); echo "[FAIL] guard did not start picom"; FAILED_TESTS+=("picom first start"); }
+# Second invocation: pgrep -x finds the live stub -> no second instance.
+sh -c "$PICOM_GUARD" &
+sleep 0.5
+NCOUNT="$(grep -c . "$COUNTER" 2>/dev/null || echo 0)"
+[[ "$NCOUNT" == "1" ]] && { PASS=$((PASS+1)); echo "[PASS] duplicate guard suppressed second picom"; } || { FAIL=$((FAIL+1)); echo "[FAIL] picom instances: $NCOUNT (want 1)"; FAILED_TESTS+=("picom duplicate guard"); }
+# Missing dependency: guard exits 0 silently, starts nothing.
+kill "$(cat "$COUNTER.pid" 2>/dev/null)" 2>/dev/null
+rm -f "$COUNTER" "$COUNTER.pid"
+OUT="$(PATH="$TEST_BIN/empty" "$BASH_ABS" -c "$PICOM_GUARD" 2>&1)"; check_rc "$?" 0 "missing picom exits 0 silently"
+[[ -z "$OUT" && ! -f "$COUNTER" ]] && { PASS=$((PASS+1)); echo "[PASS] missing picom: no output, no launch"; } || { FAIL=$((FAIL+1)); echo "[FAIL] missing picom behaviour (out: $OUT)"; FAILED_TESTS+=("picom missing dep"); }
+unset COUNTER
 finish_case
 
 # ---------------------------------------------------------------

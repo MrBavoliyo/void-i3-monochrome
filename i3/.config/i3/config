@@ -1,6 +1,6 @@
 # ---- Berserk Monochrome i3 config ----
 set $mod Mod4
-exec_always --no-startup-id ~/.config/polybar/launch.sh &
+exec_always --no-startup-id sh -c '[ -x "$HOME/.config/polybar/launch.sh" ] && exec "$HOME/.config/polybar/launch.sh"' &
 font pango:JetBrainsMono Nerd Font 10
 floating_modifier $mod
 
@@ -61,7 +61,13 @@ bindsym $mod+Shift+0 move container to workspace number $ws10
 
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+r restart
-bindsym $mod+Shift+e exec "i3-nagbar -t warning -m 'You pressed the exit shortcut. Do you really want to exit i3? This will end your X session.' -b 'Yes, exit i3' 'i3-msg exit'"
+bindsym $mod+Shift+e exec "command -v i3-nagbar >/dev/null 2>&1 && i3-nagbar -t warning -m 'You pressed the exit shortcut. Do you really want to exit i3? This will end your X session.' -b 'Yes, exit i3' 'i3-msg exit'"
+
+# Power / session keys — Void runs elogind, so these use loginctl
+# (systemctl does not exist on Void). Each guard degrades silently
+# when the tool is absent.
+bindsym $mod+Shift+s exec "command -v loginctl >/dev/null 2>&1 && loginctl suspend"
+bindsym $mod+Shift+x exec "command -v loginctl >/dev/null 2>&1 && loginctl poweroff"
 
 hide_edge_borders both
 
@@ -85,8 +91,9 @@ client.urgent           #000000 #000000 #ffffff #000000   #000000
 client.placeholder      #000000 #000000 #ffffff #000000   #000000
 client.background       #000000
 
-# Wallpaper via feh (berserk monochrome)
-exec_always --no-startup-id feh --bg-fill ~/wallpapers/berserk.png
+# Wallpaper via feh (berserk monochrome); skipped when feh or the
+# wallpaper file is absent so reloads stay quiet.
+exec_always --no-startup-id sh -c 'command -v feh >/dev/null 2>&1 && [ -f "$HOME/wallpapers/berserk.png" ] && feh --bg-fill "$HOME/wallpapers/berserk.png"'
 
 # Workspace 1 launches a terminal
 exec --no-startup-id "i3-msg 'workspace 1; exec alacritty'"
@@ -107,15 +114,17 @@ bindsym XF86AudioRaiseVolume exec "pamixer -ui 3 || amixer -q sset Master 3%+"
 bindsym XF86AudioLowerVolume exec "pamixer -ud 3 || amixer -q sset Master 3%-"
 bindsym XF86AudioMute exec "pamixer -t || amixer -q sset Master toggle"
 bindsym $mod+Shift+p exec gnome-calculator
-bindsym $mod+l exec "sleep 0.1 && i3lock"
+bindsym $mod+l exec "command -v i3lock >/dev/null 2>&1 && sleep 0.1 && i3lock"
 bindsym $mod+q exec --no-startup-id rofi -show drun
 
-# Autoload / daemons
-exec_always --no-startup-id xset -dpms
-exec_always --no-startup-id xset s off
-exec_always --no-startup-id xset s noblank
-exec --no-startup-id picom
-exec --no-startup-id dunst
+# Autoload / daemons — every exec is dependency-guarded, and the
+# long-running daemons check pgrep first so an i3 restart (or a second
+# session) never leaves duplicate picom/dunst instances behind.
+exec_always --no-startup-id sh -c 'command -v xset >/dev/null 2>&1 && xset -dpms'
+exec_always --no-startup-id sh -c 'command -v xset >/dev/null 2>&1 && xset s off'
+exec_always --no-startup-id sh -c 'command -v xset >/dev/null 2>&1 && xset s noblank'
+exec --no-startup-id sh -c 'command -v picom >/dev/null 2>&1 || exit 0; pgrep -x picom >/dev/null 2>&1 || exec picom'
+exec --no-startup-id sh -c 'command -v dunst >/dev/null 2>&1 || exit 0; pgrep -x dunst >/dev/null 2>&1 || exec dunst'
 
 # Gaps (monochrome)
 gaps inner 6

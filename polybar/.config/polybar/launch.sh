@@ -12,6 +12,14 @@ LOG_FILE="$HOME/.cache/polybar.log"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$PID_FILE")"
 
+# Dependency guard: hosts without polybar simply get no bar. i3 runs this
+# via exec_always on every reload, so a missing polybar must degrade
+# silently instead of erroring each time.
+if ! command -v polybar >/dev/null 2>&1; then
+    echo "polybar not installed — skipping bar launch" >&2
+    exit 0
+fi
+
 # pid_is_polybar <pid>: verify the process identity is polybar.
 pid_is_polybar() {
     local pid="$1"

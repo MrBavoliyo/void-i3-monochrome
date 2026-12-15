@@ -83,6 +83,23 @@ else
     esac
 fi
 
+# ---- Startup dependencies (informational; P3.4) ----
+# The i3 config guards every exec with "command -v", so missing tools
+# degrade silently instead of erroring on every reload. These are not
+# hard failures — they only tell the user what to expect.
+echo
+echo "--- Startup dependencies ---"
+for cmd in i3-nagbar loginctl xset pgrep; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        pass "$cmd on PATH"
+    else
+        case "$cmd" in
+            loginctl) info "loginctl absent — power keys (Super+Shift+S/X) stay inert (no elogind?)" ;;
+            *)        info "$cmd absent — guarded exec in i3 config skips it" ;;
+        esac
+    fi
+done
+
 # ---- 3. Config placement ----
 echo
 echo "--- Config placement ---"
