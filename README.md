@@ -173,7 +173,8 @@ lib/manifest.sh       central XBPS manifest (required / optional / hardware / bu
 lib/validate.sh       strict deploy-path validation (approved HOME prefixes, symlink-target checks)
 lib/state.sh          installation-state manifest + strict schema validation
 lib/journal.sh        write-ahead transaction journal (planned/done records)
-tests/run-tests.sh    80-scenario test suite (temp HOME, mocked xbps/network/i3/polybar)
+tests/run-tests.sh    81-scenario test suite (temp HOME, mocked xbps/network/i3/polybar)
+tests/live-matrix.sh  live-host smoke matrix (real binaries, scratch HOMEs)
 i3/.config/i3/config  i3 config
 polybar/.config/polybar/config.ini, launch.sh
 alacritty/.config/alacritty/alacritty.toml
@@ -218,10 +219,38 @@ are never skipped; they are always re-copied.
 ## Testing
 
 ```bash
-bash tests/run-tests.sh
+bash tests/run-tests.sh    # 81 scenarios / 285 assertions, fully mocked
+bash tests/live-matrix.sh  # live-host smoke matrix, real binaries
 ```
 
-80 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests. When a real `i3`, `rofi` or `polybar` binary is present on the host, the suite also runs a headless parse check against the deployed configs.
+The mocked suite runs with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests. When a real `i3`, `rofi` or `polybar` binary is present on the host, the suite also runs a headless parse check against the deployed configs.
+
+### Coverage matrix
+
+| Category | Scenarios |
+|---|---|
+| CLI surface: `--help`, `--version`, bad args, invalid mode | 1–4 |
+| Dry-run is read-only (state dir, lock, backup, existing manifest) | 5–8, 25 |
+| Fresh install — copy mode (i3, wallpaper, .zshrc, .xinitrc, exec mode) | 9–12, 64 |
+| Fresh install — symlink mode (links, targets, dangling-link verify) | 14, 26, 33 |
+| Mode switching copy ⇄ symlink round-trip | 81 |
+| Upgrade / re-install preserves user data and original backup dir | 29, 57, 61 |
+| Repeat install idempotency | 49, 61 |
+| Backup integrity: verified copies, nested files, symlinks, empty dirs, corruption caught | 13, 42, 44, 52, 60, 62 |
+| Selective restoration: uninstall restores backups, preserves user-modified files | 21, 28, 35, 57, 58 |
+| Interrupted install / recovery: gate, `--recover`, journal-authoritative rollback, SIGINT | 25, 32, 45, 53, 56, 63 |
+| Package rollback: failure path, ownership classification, retry | 24, 50, 59 |
+| Full uninstall: state-managed removal, dry-run, refusal on corrupt manifest | 21, 22, 26, 30, 35, 39 |
+| Hardware adaptability: GPU/battery/virt detection, `--gpu-driver` override, polybar iface/battery/adapter, audio backend | 65–73 |
+| Missing optional deps & graceful degradation: verify on missing pkg, TTY polybar skip, launch.sh without polybar, duplicate-daemon guard | 18, 20, 75, 76 |
+| Usability: i3 startup guards + power keys, font fallbacks, `$term`, distinct rofi binds, `%ifname%` label | 74, 77–79 |
+| Manifest/journal schema strictness: validation, duplicates, field contracts | 15, 16, 30, 34, 37, 38, 45, 47, 48, 51, 54, 55 |
+| Verify behaviour: good env, missing pkg, missing config, user-modified file, retargeted symlink | 17–20, 27, 33, 80 |
+| Fault injection: lock contention, SIGINT mid-install, corrupt journal/manifest, failed verify | 24, 46, 50, 62, 63 |
+
+### Live-host matrix
+
+`tests/live-matrix.sh` complements the mocked suite by exercising the real host binaries against scratch HOMEs: fresh copy and symlink installs (with the real `polybar` runtime check inside `verify.sh`), upgrade `backup_dir` stability, three consecutive idempotent installs, `--recover` for both semantics (installer-created files rolled back; pre-existing user files restored from backup), full uninstall, and the copy→symlink→copy→symlink round-trip. It needs no network and installs no packages (the `xbps-*` stubs satisfy the package phase).
 
 ## Troubleshooting
 
