@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint (bash -n, shellcheck, whitespace)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash -n on every shell script
+        run: |
+          set -e
+          fail=0
+          while IFS= read -r -d '' f; do
+            if ! bash -n "$f"; then
+              echo "::error file=$f::syntax error in $f"
+              fail=1
+            fi
+          done < <(find . -name '*.sh' -not -path './.git/*' -print0)
+          exit "$fail"
+
+      - name: shellcheck -S warning
+        run: |
+          set -e
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version | head -2
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 shellcheck -S warning
+
+      - name: whitespace check (diff --check against empty tree)
+        run: |
+          empty="$(git hash-object -t tree /dev/null)"
+          git diff --check "$empty" HEAD
+
+  test:
+    name: test (mocked suite + live-host matrix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run mocked test suite (81 scenarios)
+        run: bash tests/run-tests.sh
+
+      - name: Run live-host matrix (real binaries, scratch HOMEs)
+        run: bash tests/live-matrix.sh
+
+      - name: Headless config parse checks (i3, rofi, polybar)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq i3 rofi polybar x11-utils >/dev/null
+          i3 -C -c "$GITHUB_WORKSPACE/i3/.config/i3/config"
+          rofi -dump-theme -theme "$GITHUB_WORKSPACE/rofi/.config/rofi/config.rasi" >/dev/null
+          polybar --dump=bar-name -c "$GITHUB_WORKSPACE/polybar/.config/polybar/config.ini" >/dev/null 2>&1 || \
+            echo "::warning::polybar dump needs X; skipped in CI"
+
+  # Required-check rollup so branch protection needs exactly one check.
+  ci:
+    name: ci
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "CI complete"
