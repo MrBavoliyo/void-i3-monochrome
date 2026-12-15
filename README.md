@@ -2,6 +2,9 @@
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Void%20Linux-black?style=flat-square)
+![Tests](https://img.shields.io/github/actions/workflow/status/MrBavoliyo/void-i3-monochrome/test.yml?style=flat-square&label=tests)
+
+![Berserk Monochrome desktop](screenshots/desktop.png)
 
 A strict black / white / grey (`#000000`, `#ffffff`, `#333333`) i3 desktop for Void Linux, inspired by the monochrome aesthetic of the Berserk manga — without reproducing copyrighted panels. The wallpaper is an original ink-style illustration.
 
@@ -18,6 +21,7 @@ A strict black / white / grey (`#000000`, `#ffffff`, `#333333`) i3 desktop for V
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [How it works](#how-it-works)
+- [Backups in detail](#backups-in-detail)
 - [Safety guarantees](#safety-guarantees)
 - [Testing](#testing)
 - [Troubleshooting](#troubleshooting)
@@ -28,6 +32,12 @@ A strict black / white / grey (`#000000`, `#ffffff`, `#333333`) i3 desktop for V
 ## Overview
 
 A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 desktop: i3, Polybar, Alacritty, Rofi, feh, Picom, Dunst, zsh, Neovim and more. The installer deploys all payloads into your home directory, manages packages via `xbps`, enables only the required services, records everything in a state manifest, and can verify or uninstall cleanly.
+
+## Documentation
+
+- [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md) — the full keybinding reference.
+- [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) — what each config file controls and how to change it.
+- [docs/INSTALL-RECOVERY.md](docs/INSTALL-RECOVERY.md) — installer options, uninstall, rollback and recovery.
 
 ## Objectives and goals
 
@@ -40,25 +50,25 @@ A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 
 
 ## Features
 
-- **i3** — tiling window manager with monochrome gaps/borders, feh wallpaper, resize mode
-- **Polybar** — bar with workspaces, CPU/memory/battery/network, i3 integration (single instance via PID file)
-- **Alacritty** — terminal with JetBrainsMono Nerd Font
-- **Rofi** — application launcher / window switcher
-- **feh** — wallpaper management (`feh --bg-fill`)
-- **Picom** — compositor
-- **Dunst** — notifications
-- **zsh** — minimal monochrome zsh config (secure `compinit`, no `compinit -u` fallback)
-- **X session** via `.xinitrc` (`exec dbus-run-session -- i3`)
-- **Transactional installer** — preflight checks, lock, backup of existing user files, deployment, service enablement, post-install verification, and automatic rollback on failure
-- **Recovery** — an interrupted transaction can be recovered with `./install.sh --recover`
-- **Strict state manifest** — every deployed file, symlink, service link, package and backup is recorded in `~/.local/state/void-i3-monochrome/manifest.tsv`; the manifest is validated strictly before any destructive operation
+- **i3** — tiling window manager with monochrome gaps/borders, feh wallpaper, resize mode. Full keybinding set in [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md).
+- **Polybar** — bar with workspaces, CPU/memory/battery/network, i3 integration (single instance via PID file). Hardware-adaptive: battery, adapter and network interface are detected at bar start and stay env-overridable.
+- **Alacritty** — terminal with JetBrainsMono Nerd Font.
+- **Rofi** — application launcher / window switcher.
+- **feh** — wallpaper management (`feh --bg-fill`).
+- **Picom** — compositor.
+- **Dunst** — notifications.
+- **zsh** — minimal monochrome zsh config (secure `compinit`, no `compinit -u` fallback).
+- **X session** via `.xinitrc` (`exec dbus-run-session -- i3`).
+- **Transactional installer** — preflight checks, lock, backup of existing user files, deployment, service enablement, post-install verification, and automatic rollback on failure.
+- **Recovery** — an interrupted transaction can be recovered with `./install.sh --recover`.
+- **Strict state manifest** — every deployed file, symlink, service link, package and backup is recorded in `~/.local/state/void-i3-monochrome/manifest.tsv`; the manifest is validated strictly before any destructive operation.
 
 ## Requirements
 
-- Void Linux (the installer targets Void; `--allow-non-void` exists only for development/testing)
-- `bash`, `git`, `sha256sum`, `awk`, `realpath`, `find`, `stat`
-- `xbps-install` / `xbps-query` for package installation and queries
-- A graphical session is needed for the Polybar runtime check (skipped when `DISPLAY` is unset)
+- Void Linux (the installer targets Void; `--allow-non-void` exists only for development/testing).
+- `bash`, plus the commands `install.sh` checks for: `xbps-install`, `xbps-query`, `flock`, `sha256sum`, `realpath`, `find`, `sort`, `awk`, `sed`.
+- `git` to clone the repository (not checked by the installer itself).
+- A graphical session is needed for the Polybar runtime check (skipped when `DISPLAY` is unset).
 
 The required package set provides a working Xorg baseline from a TTY:
 `xorg-minimal` (X server), `xinit` (`startx`), `xauth` (X authentication),
@@ -79,15 +89,17 @@ cd void-i3-monochrome
 
 The installer will:
 
-1. Check the OS (Void), run as a non-root user, check network and disk space
-2. Run the interrupted-transaction recovery gate and acquire a lock
-3. Resolve and install required packages via `xbps-install -S -y`
-4. Back up existing user configs (selective; preserves prior backups)
-5. Deploy payloads (copy mode by default, `--symlink` for symlink placement)
-6. Write `~/.xinitrc` (`exec dbus-run-session -- i3`, executable)
-7. Enable services (dbus, elogind, alsa; NetworkManager only when no conflicting manager exists; never PulseAudio; existing links are never overwritten)
-8. Hash + record deployed files in the state manifest
-9. Run verification; on failure it offers rollback (restore backups, remove deployed files)
+1. Check the OS (Void), run as a non-root user, check network and disk space.
+2. Run the interrupted-transaction recovery gate and acquire a lock.
+3. Resolve and install required packages via `xbps-install -S -y`.
+4. Back up existing user configs (selective; preserves prior backups).
+5. Deploy payloads (copy mode by default, `--symlink` for symlink placement).
+6. Write `~/.xinitrc` (`exec dbus-run-session -- i3`, executable).
+7. Enable services (dbus, elogind, alsa; NetworkManager only when no conflicting manager exists; never PulseAudio; existing links are never overwritten).
+8. Hash + record deployed files in the state manifest.
+9. Run verification; on failure it offers rollback (restore backups, remove deployed files).
+
+Full option reference, uninstall, rollback and recovery: [docs/INSTALL-RECOVERY.md](docs/INSTALL-RECOVERY.md).
 
 ## Usage
 
@@ -107,7 +119,7 @@ The installer will:
 # Also install optional extras (zathura, fastfetch, ...)
 ./install.sh --with-optional
 
-# Also install hardware-specific packages (Intel/libinput)
+# Also install hardware-specific packages (GPU drivers)
 ./install.sh --with-hardware
 
 # Also install the audio stack (pipewire, wireplumber)
@@ -140,6 +152,22 @@ exec dbus-run-session -- i3
 
 `sudo` is never used for HOME operations; the only privileged step is `xbps-install` for system packages and service-link creation.
 
+### Keybindings
+
+`Mod` is the Super/Windows key (`Mod4`). The full reference — focus, moves, splits, workspaces, resize mode, power keys and autostart guards — is in [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md). The essentials:
+
+| Binding | Action |
+|---|---|
+| `Mod` + `Enter` | Open a terminal (Alacritty) |
+| `Mod` + `Space` | Application launcher (Rofi `drun`) |
+| `Mod` + `q` | Window switcher (Rofi `window`) |
+| `Mod` + `1`–`0` | Switch to workspace |
+| `Mod` + `Shift` + `1`–`0` | Move container to workspace |
+| `Mod` + `c` | Kill focused window |
+| `Mod` + `r` | Resize mode |
+| `Mod` + `Shift` + `e` | Exit i3 (with confirmation) |
+| `Mod` + `Shift` + `s` / `x` | Suspend / poweroff (via `loginctl`) |
+
 ## Architecture
 
 ```mermaid
@@ -166,21 +194,23 @@ flowchart LR
 
 ```text
 install.sh             transactional installer
-uninstall.sh          state-aware uninstaller
-verify.sh             post-install verification
-lib/common.sh         logging, colors, dry-run, state-dir constants
-lib/manifest.sh       central XBPS manifest (required / optional / hardware / build)
-lib/validate.sh       strict deploy-path validation (approved HOME prefixes, symlink-target checks)
-lib/state.sh          installation-state manifest + strict schema validation
-lib/journal.sh        write-ahead transaction journal (planned/done records)
-tests/run-tests.sh    81-scenario test suite (temp HOME, mocked xbps/network/i3/polybar)
-tests/live-matrix.sh  live-host smoke matrix (real binaries, scratch HOMEs)
-i3/.config/i3/config  i3 config
+uninstall.sh           state-aware uninstaller
+verify.sh              post-install verification
+lib/common.sh          logging, colors, dry-run, state-dir constants
+lib/manifest.sh        central XBPS manifest (required / optional / hardware / build)
+lib/validate.sh        strict deploy-path validation (approved HOME prefixes, symlink-target checks)
+lib/state.sh           installation-state manifest + strict schema validation
+lib/journal.sh         write-ahead transaction journal (planned/done records)
+tests/run-tests.sh     81-scenario test suite (temp HOME, mocked xbps/network/i3/polybar)
+tests/live-matrix.sh   live-host smoke matrix (real binaries, scratch HOMEs)
+i3/.config/i3/config   i3 config
 polybar/.config/polybar/config.ini, launch.sh
 alacritty/.config/alacritty/alacritty.toml
 rofi/.config/rofi/config.rasi
 zsh/.zshrc
 wallpapers/berserk.png
+screenshots/           desktop screenshots (shown above)
+docs/                  keybindings, customisation, install & recovery guides
 ```
 
 ## How it works
@@ -257,6 +287,7 @@ The mocked suite runs with a temporary `HOME` and mocked `xbps`, network, `i3`, 
 - **"Not a Void system"** — the installer targets Void Linux; use `--allow-non-void` only for development/testing.
 - **Interrupted install** — run `./install.sh --recover`; it restores the recorded backup and removes partial changes.
 - **Verify fails** — run `./verify.sh` for the detailed check list; usually a missing package, a user-modified config (hash or mode mismatch), or a missing executable.
+- **Polybar shows nothing** — check that `RIGHT_MODULES` / `BATTERY_NAME` / `ADAPTER_NAME` / `NET_IFACE` are set or that `launch.sh` detected them; see [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md).
 - **Rollback** — if verification fails, the installer offers rollback; you can also restore a previous backup manually from `~/.dotfiles_backup/<timestamp>/`.
 
 ## Contributing
@@ -267,7 +298,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines, code of cond
 
 This is a personal project. The scripts are plain Bash and are meant to be read, changed and forked. Suggested starting points:
 
-- Edit the payloads under `i3/`, `polybar/`, `alacritty/`, `rofi/`, `zsh/`, `wallpapers/`.
+- Edit the payloads under `i3/`, `polybar/`, `alacritty/`, `rofi/`, `zsh/`, `wallpapers/`. See [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) for what each file controls.
 - Adjust `lib/manifest.sh` categories to change which packages are required/optional/hardware.
 - Adjust `lib/validate.sh` rules to change which deploy paths are accepted.
 - Rerun `bash tests/run-tests.sh` after any change.
