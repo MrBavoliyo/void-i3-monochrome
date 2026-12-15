@@ -58,11 +58,14 @@ jobs:
       - name: Headless config parse checks (i3, rofi, polybar)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq i3 rofi polybar x11-utils >/dev/null
+          sudo apt-get install -y -qq i3 rofi polybar xvfb >/dev/null
           i3 -C -c "$GITHUB_WORKSPACE/i3/.config/i3/config"
           rofi -dump-theme -theme "$GITHUB_WORKSPACE/rofi/.config/rofi/config.rasi" >/dev/null
-          polybar --dump=bar-name -c "$GITHUB_WORKSPACE/polybar/.config/polybar/config.ini" >/dev/null 2>&1 || \
-            echo "::warning::polybar dump needs X; skipped in CI"
+          # polybar --dump parses the whole config and prints one bar parameter.
+          # It opens an X connection even in dump mode, so run it under
+          # xvfb-run: a real headless check that hard-fails on config
+          # regressions — no mocks, no display server to manage.
+          xvfb-run -a polybar --dump=modules-right -c "$GITHUB_WORKSPACE/polybar/.config/polybar/config.ini" >/dev/null
 
   # Required-check rollup so branch protection needs exactly one check.
   ci:
