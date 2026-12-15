@@ -1,8 +1,8 @@
 # Berserk Monochrome
 
-![License: MIT](https://img.shields.io/badge/License-MIT-black?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-Void%20Linux-black?style=flat-square)
-![Tests](https://img.shields.io/github/actions/workflow/status/MrBavoliyo/void-i3-monochrome/test.yml?style=flat-square&label=tests)
+[![License](https://img.shields.io/github/license/MrBavoliyo/void-i3-monochrome?style=flat-square&color=333333)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Void%20Linux-333333?style=flat-square)
+[![CI](https://img.shields.io/github/actions/workflow/status/MrBavoliyo/void-i3-monochrome/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/MrBavoliyo/void-i3-monochrome/actions/workflows/ci.yml)
 
 ![Berserk Monochrome desktop](screenshots/desktop.png)
 
