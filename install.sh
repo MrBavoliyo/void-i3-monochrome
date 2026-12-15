@@ -17,7 +17,7 @@ source "$REPO_DIR/lib/validate.sh"
 # shellcheck source=lib/journal.sh
 source "$REPO_DIR/lib/journal.sh"
 
-VERSION="v2.3.0"
+VERSION="v2.4.0"
 MODE=""
 YES=false
 WITH_OPTIONAL=false

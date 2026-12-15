@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  Berserk Monochrome - Post-install verification (v2.3.0)
+#  Berserk Monochrome - Post-install verification (v2.4.0)
 #  Reuses the central XBPS manifest from lib/manifest.sh
 #==========================================================
 set -uo pipefail
@@ -15,7 +15,7 @@ source "$REPO_DIR/lib/state.sh"
 # shellcheck source=lib/validate.sh
 source "$REPO_DIR/lib/validate.sh"
 
-VERSION="v2.3.0"
+VERSION="v2.4.0"
 
 # -v/--version must behave like install.sh/uninstall.sh: print the
 # version and exit, without running a verification.
