@@ -1,7 +1,7 @@
 # ---- Berserk Monochrome i3 config ----
 set $mod Mod4
 exec_always --no-startup-id sh -c '[ -x "$HOME/.config/polybar/launch.sh" ] && exec "$HOME/.config/polybar/launch.sh"' &
-font pango:JetBrainsMono Nerd Font 10
+font pango:JetBrainsMono Nerd Font, monospace 10
 floating_modifier $mod
 
 set $term alacritty
@@ -91,12 +91,14 @@ client.urgent           #000000 #000000 #ffffff #000000   #000000
 client.placeholder      #000000 #000000 #ffffff #000000   #000000
 client.background       #000000
 
-# Wallpaper via feh (berserk monochrome); skipped when feh or the
-# wallpaper file is absent so reloads stay quiet.
-exec_always --no-startup-id sh -c 'command -v feh >/dev/null 2>&1 && [ -f "$HOME/wallpapers/berserk.png" ] && feh --bg-fill "$HOME/wallpapers/berserk.png"'
+# Wallpaper via feh (berserk monochrome). When feh or the wallpaper file
+# is absent, fall back to a solid black root window (xsetroot) so the
+# monochrome identity survives minimal installs; silent when neither is
+# present so reloads stay quiet.
+exec_always --no-startup-id sh -c 'if command -v feh >/dev/null 2>&1 && [ -f "$HOME/wallpapers/berserk.png" ]; then feh --bg-fill "$HOME/wallpapers/berserk.png"; elif command -v xsetroot >/dev/null 2>&1; then xsetroot -solid "#000000"; fi'
 
 # Workspace 1 launches a terminal
-exec --no-startup-id "i3-msg 'workspace 1; exec alacritty'"
+exec --no-startup-id "i3-msg 'workspace 1; exec $term'"
 
 for_window [title="Calculator"] floating enable
 for_window [title="Timer"] floating enable
@@ -113,9 +115,11 @@ for_window [class="zenity"] floating enable
 bindsym XF86AudioRaiseVolume exec "pamixer -ui 3 || amixer -q sset Master 3%+"
 bindsym XF86AudioLowerVolume exec "pamixer -ud 3 || amixer -q sset Master 3%-"
 bindsym XF86AudioMute exec "pamixer -t || amixer -q sset Master toggle"
-bindsym $mod+Shift+p exec gnome-calculator
+bindsym $mod+Shift+p exec "command -v gnome-calculator >/dev/null 2>&1 && gnome-calculator"
 bindsym $mod+l exec "command -v i3lock >/dev/null 2>&1 && sleep 0.1 && i3lock"
-bindsym $mod+q exec --no-startup-id rofi -show drun
+# $mod+q is the window switcher — distinct from the $mod+space app
+# launcher above, so the two rofi binds never do the same thing.
+bindsym $mod+q exec --no-startup-id rofi -show window
 
 # Autoload / daemons — every exec is dependency-guarded, and the
 # long-running daemons check pgrep first so an i3 restart (or a second

@@ -182,7 +182,14 @@ elif [[ -n "${DISPLAY:-}" ]]; then
     poly_out="$(timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main 2>&1)"
     rc=$?
     if [[ "$rc" -eq 0 || "$rc" -eq 124 ]]; then
-        if echo "$poly_out" | grep -qiE 'error|failed|bad config'; then
+        # Known environmental "Disabling module" reasons, not config
+        # defects: the i3 socket is absent when polybar runs standalone
+        # outside an i3 session, and the battery module has nothing to
+        # report on battery-less hosts (launch.sh omits it at runtime).
+        if echo "$poly_out" \
+            | grep -vi "could not find i3 socket" \
+            | grep -vi "no suitable way to get current charge state" \
+            | grep -qiE 'error|failed|bad config'; then
             fail "polybar config failed (exit $rc, output mentions error)"
         else
             pass "polybar config loads"
@@ -237,6 +244,10 @@ if [[ -f "$STATE_FILE" ]]; then
         [[ -z "$path" ]] && continue
         if [[ -L "$path" ]]; then
             rt="$(readlink -- "$path")"
+            if [[ -n "$target" && "$rt" != "$target" ]]; then
+                fail "symlink retargeted: $path -> $rt (manifest: $target)"
+                bad=$((bad+1))
+            fi
             if [[ ! -e "$path" ]]; then
                 fail "dangling symlink: $path -> $rt"
                 bad=$((bad+1))

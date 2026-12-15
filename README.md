@@ -113,6 +113,9 @@ The installer will:
 # Also install the audio stack (pipewire, wireplumber)
 ./install.sh --with-audio
 
+# Force the GPU driver family instead of lspci detection
+./install.sh --gpu-driver=nvidia   # intel|amd|nvidia|vmware|virtio|hyperv
+
 # Recover an interrupted transaction
 ./install.sh --recover
 
@@ -170,7 +173,7 @@ lib/manifest.sh       central XBPS manifest (required / optional / hardware / bu
 lib/validate.sh       strict deploy-path validation (approved HOME prefixes, symlink-target checks)
 lib/state.sh          installation-state manifest + strict schema validation
 lib/journal.sh        write-ahead transaction journal (planned/done records)
-tests/run-tests.sh    43-scenario test suite (temp HOME, mocked xbps/network/i3)
+tests/run-tests.sh    80-scenario test suite (temp HOME, mocked xbps/network/i3/polybar)
 i3/.config/i3/config  i3 config
 polybar/.config/polybar/config.ini, launch.sh
 alacritty/.config/alacritty/alacritty.toml
@@ -187,6 +190,9 @@ wallpapers/berserk.png
 - **Recovery.** The next run detects an `in-progress` transaction and refuses to continue until you pass `--recover` (or confirm). `--recover` removes partial deploys, restores the recorded backup, removes created service links, and deletes the manifest.
 - **Backups.** Existing files are copied (via `cp -a`) into a unique `~/.dotfiles_backup/<timestamp>/` directory. Every copy is verified against its source before the transaction continues — entry types, symlink targets, permission modes, and a sha256 of each file's contents — so a corrupted copy fails the install instead of silently replacing user data. The original backup dir is preserved across upgrades; `backup_history` records all of them.
 - **Package ownership.** The installer snapshots packages that were already installed. Ownership is recorded in the manifest — including on the failure path: a failed install records the full classification (`pkg_new`/`pkg_preexisted`) before rolling back, and retries and upgrades preserve prior ownership, so net-new packages are never re-classified as pre-existing. On uninstall, only net-new packages may be removed — and only with explicit consent; pre-existing packages are never touched.
+- **Hardware detection.** GPU driver family (via `lspci`, precedence nvidia > amd > intel > vmware/virtio/hyperv), battery name and virtualization are detected from the live system and drive `--with-hardware` package selection; `--gpu-driver=KIND` overrides detection. Polybar battery/adapter/interface names are detected at bar start by `launch.sh` and remain env-overridable.
+- **Audio detection.** The audio backend (pipewire / pulseaudio / alsa / none) is probed via `wpctl`, `pactl`, `amixer`+`aplay`; `verify.sh` reports it, and i3 volume binds fall back from pamixer to amixer so plain-ALSA hosts keep working. `AUDIO_BACKEND` pins the probe.
+- **Graceful startup.** Every i3 autostart exec is dependency-guarded (`command -v`); long-running daemons (picom, dunst) check `pgrep` first so restarts never leave duplicates; the wallpaper falls back to a solid black root window (xsetroot) when feh is absent.
 - **Manifest.** `~/.local/state/void-i3-monochrome/manifest.tsv` holds key rows (`version`, `mode`, `repo_dir`, `version_tag`, `transaction_state`, `backup_dir`, `backup_history`, `optional_requested`, `hardware_requested`, `complete`) and list rows (`pkg_new`, `pkg_preexisted`, `service_link`, `deployed`, `deployed_link`). `deployed` rows record the file's path, sha256 and permission mode (the mode field is optional for manifests written before mode tracking). Every destructive operation validates it strictly first: unknown keys, bad hashes, bad modes, duplicate paths, or out-of-bounds symlink targets are refused.
 
 ## Backups in detail
@@ -195,6 +201,12 @@ Each backed-up target is recorded in the manifest as a `backup` row
 (`backup<TAB>path`). On uninstall, the most recent backup snapshot for
 each target is restored (per-target, via `backup_history`). Files that
 the user modified after the last install are preserved, never overwritten.
+
+On a re-install or upgrade, a target whose current content hash and
+permission mode still match the previous manifest's record is skipped —
+it is still project-managed and unchanged, so no new backup copy is
+taken (and no empty backup directory is left behind). Directory targets
+are never skipped; they are always re-copied.
 
 ## Safety guarantees
 
@@ -209,7 +221,7 @@ the user modified after the last install are preserved, never overwritten.
 bash tests/run-tests.sh
 ```
 
-58 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests.
+80 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests. When a real `i3`, `rofi` or `polybar` binary is present on the host, the suite also runs a headless parse check against the deployed configs.
 
 ## Troubleshooting
 

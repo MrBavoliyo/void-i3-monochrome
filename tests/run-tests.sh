@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  76-scenario test suite — temp HOME, mocked commands
+#  80-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
@@ -146,6 +146,13 @@ ORIG_PATH="$PATH"
 # Absolute interpreter path: `PATH=x cmd` looks cmd up with the NEW PATH,
 # so restricted-PATH tests must invoke interpreters by absolute path.
 BASH_ABS="$(command -v bash)"
+# Real desktop binaries for optional runtime validation (empty on hosts
+# without them; the runtime checks then skip). Captured before any case
+# prepends its stub dir to PATH.
+I3_REAL="$(command -v i3 || true)"
+ROFI_REAL="$(command -v rofi || true)"
+POLYBAR_REAL="$(command -v polybar || true)"
+HOST_DISPLAY="${DISPLAY:-}"
 
 # ---------------------------------------------------------------
 echo "== scenario 1: --help prints usage"
@@ -1628,7 +1635,7 @@ check_grep "$CFG" 'command -v i3-nagbar' "i3-nagbar exit bind guarded"
 check_grep "$CFG" 'command -v picom' "picom daemon exec guarded"
 check_grep "$CFG" 'command -v dunst' "dunst daemon exec guarded"
 # xset guarded on all three DPMS/blank lines
-NXSET="$(grep -cF 'command -v xset' "$CFG")"
+NXSET="$(grep -cF 'command -v xset ' "$CFG")"
 [[ "$NXSET" == "3" ]] && { PASS=$((PASS+1)); echo "[PASS] all 3 xset execs guarded"; } || { FAIL=$((FAIL+1)); echo "[FAIL] xset guards found: $NXSET (want 3)"; FAILED_TESTS+=("xset guards"); }
 # duplicate-daemon prevention on both long-running daemons
 check_grep "$CFG" 'pgrep -x picom' "picom duplicate-instance guard present"
@@ -1718,6 +1725,80 @@ rm -f "$COUNTER" "$COUNTER.pid"
 OUT="$(PATH="$TEST_BIN/empty" "$BASH_ABS" -c "$PICOM_GUARD" 2>&1)"; check_rc "$?" 0 "missing picom exits 0 silently"
 [[ -z "$OUT" && ! -f "$COUNTER" ]] && { PASS=$((PASS+1)); echo "[PASS] missing picom: no output, no launch"; } || { FAIL=$((FAIL+1)); echo "[FAIL] missing picom behaviour (out: $OUT)"; FAILED_TESTS+=("picom missing dep"); }
 unset COUNTER
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 77: i3 config usability polish (font fallback, \$term, distinct rofi binds)"
+new_case 77
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+CFG="$HOME/.config/i3/config"
+check_grep "$CFG" 'font pango:JetBrainsMono Nerd Font, monospace 10' "i3 font carries monospace fallback"
+check_grep "$CFG" 'workspace 1; exec $term' "workspace-1 exec uses the \$term variable"
+NHARDC="$(grep -cF 'exec alacritty' "$CFG")"
+[[ "$NHARDC" == "0" ]] && { PASS=$((PASS+1)); echo "[PASS] no hardcoded 'exec alacritty' remains"; } || { FAIL=$((FAIL+1)); echo "[FAIL] hardcoded 'exec alacritty' count: $NHARDC (want 0)"; FAILED_TESTS+=("alacritty hardcode"); }
+check_grep "$CFG" 'rofi -show drun' "app launcher bind present"
+check_grep "$CFG" 'rofi -show window' "window-switcher bind distinct from launcher"
+NDRUN="$(grep -cF 'rofi -show drun' "$CFG")"
+[[ "$NDRUN" == "1" ]] && { PASS=$((PASS+1)); echo "[PASS] exactly one drun bind"; } || { FAIL=$((FAIL+1)); echo "[FAIL] drun binds: $NDRUN (want 1)"; FAILED_TESTS+=("duplicate drun bind"); }
+check_grep "$CFG" 'command -v gnome-calculator' "calculator bind guarded"
+check_grep "$CFG" 'xsetroot -solid "#000000"' "wallpaper falls back to solid black without feh"
+if [[ -n "$I3_REAL" ]]; then
+    "$I3_REAL" -C -c "$CFG" >/dev/null 2>&1; check_rc "$?" 0 "real i3 validates deployed config headlessly"
+else
+    PASS=$((PASS+1)); echo "[PASS] i3 runtime check skipped (no real i3)"
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 78: polybar font fallback + wired-host network label"
+new_case 78
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+INI="$HOME/.config/polybar/config.ini"
+check_grep "$INI" 'JetBrainsMono Nerd Font, monospace:style=Regular' "polybar font carries monospace fallback"
+check_grep "$INI" 'label-connected = "NET %ifname%"' "network label resolves on wired hosts"
+if [[ -n "$POLYBAR_REAL" && -n "$HOST_DISPLAY" ]]; then
+    OUT="$(DISPLAY="$HOST_DISPLAY" "$POLYBAR_REAL" -c "$INI" main --dump=font-0 2>&1)"
+    check_rc "$?" 0 "real polybar parses deployed config"
+    [[ "$OUT" == *monospace* ]] && { PASS=$((PASS+1)); echo "[PASS] polybar dump shows fallback font"; } || { FAIL=$((FAIL+1)); echo "[FAIL] polybar font dump (out: $OUT)"; FAILED_TESTS+=("polybar font dump"); }
+else
+    PASS=$((PASS+1)); echo "[PASS] polybar runtime check skipped (no real polybar or no DISPLAY)"
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 79: rofi font fallback + monochrome identity"
+new_case 79
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+RASI="$HOME/.config/rofi/config.rasi"
+check_grep "$RASI" 'JetBrainsMono Nerd Font, monospace 12' "rofi font carries monospace fallback"
+MONO_OK=1
+while read -r HEX; do
+    H="${HEX#\#}"
+    RH="${H:0:2}"; GH="${H:2:2}"; BH="${H:4:2}"
+    [[ "$RH" == "$GH" && "$GH" == "$BH" ]] || MONO_OK=0
+done < <(grep -oE '#[0-9a-fA-F]{6}' "$RASI" | tr 'A-F' 'a-f' | sort -u)
+[[ "$MONO_OK" == "1" ]] && { PASS=$((PASS+1)); echo "[PASS] every rofi color is grayscale (monochrome identity)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] non-grayscale color in rofi config"; FAILED_TESTS+=("rofi monochrome identity"); }
+if [[ -n "$ROFI_REAL" ]]; then
+    OUT="$(DISPLAY=; "$ROFI_REAL" -dump-theme -theme "$RASI" 2>&1)"; check_rc "$?" 0 "real rofi parses deployed theme headlessly"
+else
+    PASS=$((PASS+1)); echo "[PASS] rofi runtime check skipped (no real rofi)"
+fi
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 80: verify detects retargeted symlinks"
+new_case 80
+run_install --symlink --yes --no-verify --allow-non-void >/dev/null 2>&1
+check_rc "$?" 0 "symlink-mode install succeeds"
+OUT="$(PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
+check_rc "$?" 0 "verify passes on intact symlink install"
+[[ "$OUT" != *"retargeted"* ]] && { PASS=$((PASS+1)); echo "[PASS] no spurious retarget warning"; } || { FAIL=$((FAIL+1)); echo "[FAIL] spurious retarget warning"; FAILED_TESTS+=("spurious retarget"); }
+ln -sfn /tmp "$HOME/.config/i3/config"
+OUT="$(PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
+[[ "$OUT" == *"symlink retargeted"* ]] && { PASS=$((PASS+1)); echo "[PASS] verify flags retargeted symlink"; } || { FAIL=$((FAIL+1)); echo "[FAIL] retarget not detected (out: $OUT)"; FAILED_TESTS+=("retarget detection"); }
+ln -sfn "$REPO_DIR/i3/.config/i3/config" "$HOME/.config/i3/config"
+OUT="$(PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
+check_rc "$?" 0 "verify passes again after symlink restored"
 finish_case
 
 # ---------------------------------------------------------------
