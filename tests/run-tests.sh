@@ -186,6 +186,13 @@ if [[ "$IV" == "$OUT" && "$UV" == "$OUT" && "$VV" == "$OUT" && "$UH" == "$OUT" &
 else
     FAIL=$((FAIL+1)); echo "[FAIL] version surfaces disagree (install='$IV' uninstall='$UV' uninstall-header='$UH' verify='$VV' --version='$OUT')"; FAILED_TESTS+=("version surfaces agree")
 fi
+# verify.sh must expose the same live --version flag as install.sh
+VVL="$("$REPO_DIR/verify.sh" --version 2>&1)"
+if [[ "$VVL" == "$OUT" ]]; then
+    PASS=$((PASS+1)); echo "[PASS] verify.sh --version agrees with install.sh ($VVL)"
+else
+    FAIL=$((FAIL+1)); echo "[FAIL] verify.sh --version ('$VVL') != install.sh --version ('$OUT')"; FAILED_TESTS+=("verify.sh --version")
+fi
 # the reported version must correspond to a real tag (phantom-version guard)
 if git -C "$REPO_DIR" rev-parse -q --verify "refs/tags/$OUT" >/dev/null 2>&1; then
     PASS=$((PASS+1)); echo "[PASS] version $OUT has a matching git tag"

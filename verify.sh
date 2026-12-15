@@ -15,6 +15,16 @@ source "$REPO_DIR/lib/state.sh"
 # shellcheck source=lib/validate.sh
 source "$REPO_DIR/lib/validate.sh"
 
+VERSION="v2.3.0"
+
+# -v/--version must behave like install.sh/uninstall.sh: print the
+# version and exit, without running a verification.
+for arg in "$@"; do
+    case "$arg" in
+        -v|--version) echo "$VERSION"; exit 0 ;;
+    esac
+done
+
 FAILURES=0
 pass() { printf '[+] %s\n' "$*"; }
 fail() { printf '[!] %s\n' "$*"; FAILURES=$((FAILURES+1)); }
