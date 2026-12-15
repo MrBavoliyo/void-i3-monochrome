@@ -779,7 +779,11 @@ deploy_copy_tree() {
     while IFS= read -r -d '' f; do
         local rel="${f#"$src"/}"
         local out="$dst/$rel"
-        if ! validate_deploy_path "$out" >/dev/null 2>&1; then
+        # allow-external-symlink: a mode switch from symlink mode leaves a
+        # project symlink here; copy mode replaces it with a real copy
+        # (the rm -f below), so the link must not fail validation. Parent
+        # components are still walked by the validator.
+        if ! validate_deploy_path "$out" allow-external-symlink >/dev/null 2>&1; then
             error "file rejected by validation: $out"
             return 1
         fi
@@ -798,6 +802,11 @@ deploy_copy_tree() {
         local dexisted dtype dtarget
         read -r dexisted dtype dtarget < <(journal_capture_original_state "$out")
         journal_add deploy "$out" planned "$dexisted" "$dtype" "$dtarget" ""
+        # Mode switch symlink->copy: replace an existing symlink with a
+        # real copy. cp -a would otherwise write through the link back
+        # into the repo, leaving the symlink in place. The journal
+        # already recorded the original link, so rollback restores it.
+        [[ -L "$out" ]] && rm -f -- "$out"
         if ! cp -a "$f" "$out"; then
             error "deploy copy failed: $f -> $out"
             return 1
@@ -900,17 +909,32 @@ deploy_zsh() {
     [[ -f "$zsh_src" ]] || { warn "zsh payload missing: $zsh_src"; return 0; }
     # Never follow a pre-existing symlink at an exact-file target.
     if [[ -L "$zsh_dst" ]]; then
-        local rt
+        local rt existed otype otarget
         rt="$(readlink -- "$zsh_dst" 2>/dev/null || true)"
         if [[ "$rt" == "$zsh_src" ]]; then
-            # already deployed as a symlink to the repo payload (idempotent)
-            # Still register it as project-managed so ownership survives.
-            info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
-            local existed otype otarget
             read -r existed otype otarget < <(journal_capture_original_state "$zsh_dst")
-            journal_add deploy "$zsh_dst" "done" "$existed" "$otype" "$otarget" ""
+            if [[ "$MODE" == "symlink" ]]; then
+                # already deployed as a symlink to the repo payload (idempotent)
+                # Still register it as project-managed so ownership survives.
+                info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
+                journal_add deploy "$zsh_dst" "done" "$existed" "$otype" "$otarget" ""
+                DEPLOYED_PATHS+=("$zsh_dst")
+                DEPLOYED_LINK_TARGETS+=("$zsh_src")
+                return 0
+            fi
+            # Mode switch symlink->copy: replace the project symlink with a
+            # real copy. The journal already recorded the original link, so
+            # rollback can restore it.
+            rm -f -- "$zsh_dst"
+            if ! cp -a "$zsh_src" "$zsh_dst"; then
+                error "failed to copy $zsh_src -> $zsh_dst (mode switch)"
+                return 1
+            fi
+            journal_add deploy "$zsh_dst" planned "$existed" "$otype" "$otarget" ""
+            journal_mark_done deploy "$zsh_dst"
             DEPLOYED_PATHS+=("$zsh_dst")
-            DEPLOYED_LINK_TARGETS+=("$zsh_src")
+            DEPLOYED_LINK_TARGETS+=("")
+            success "deployed $zsh_dst (copy)"
             return 0
         fi
         error "refusing to overwrite existing symlink at $zsh_dst (target: $rt)"

@@ -967,10 +967,11 @@ new_case 56
 mkdir -p "$HOME/.config/i3"
 ln -s /nowhere/at/all "$HOME/.config/i3/config"
 OUT="$(run_install --yes --no-verify --allow-non-void 2>&1)"; rc=$?
-# MODE=copy: cp -a cannot write through the dangling symlink, so the
-# first install fails and rolls back — but the backup phase snapshotted
-# the symlink first, so recovery has the evidence it needs.
-check_rc "$rc" 1 "first install fails: cp -a cannot write through a dangling symlink"
+# MODE=copy: the deploy path replaces a symlinked destination with a real
+# copy before cp -a (otherwise cp would write through the link), and the
+# backup phase snapshotted the symlink first, so recovery keeps the evidence.
+check_rc "$rc" 0 "first install succeeds: dangling symlink replaced by real copy"
+[[ -f "$HOME/.config/i3/config" && ! -L "$HOME/.config/i3/config" ]] && { PASS=$((PASS+1)); echo "[PASS] dangling symlink replaced by deployed file"; } || { FAIL=$((FAIL+1)); echo "[FAIL] dangling symlink not replaced"; FAILED_TESTS+=("dangling symlink replaced"); }
 SDIR="$HOME/.local/state/void-i3-monochrome"
 MANIFEST="$SDIR/manifest.tsv"
 # Simulate a crash instead of a clean rollback: transaction left
@@ -1799,6 +1800,34 @@ OUT="$(PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
 ln -sfn "$REPO_DIR/i3/.config/i3/config" "$HOME/.config/i3/config"
 OUT="$(PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
 check_rc "$?" 0 "verify passes again after symlink restored"
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 81: mode switching copy <-> symlink round-trip"
+new_case 81
+STATE="$HOME/.local/state/void-i3-monochrome/manifest.tsv"
+# Leg 1: fresh copy install deploys real files.
+run_install --copy --yes --no-verify --allow-non-void >/dev/null 2>&1
+check_rc "$?" 0 "copy-mode install exits 0"
+[[ -f "$HOME/.config/i3/config" && ! -L "$HOME/.config/i3/config" ]] && { PASS=$((PASS+1)); echo "[PASS] copy mode deploys real files"; } || { FAIL=$((FAIL+1)); echo "[FAIL] copy mode deploys real files"; FAILED_TESTS+=("copy mode files"); }
+# Leg 2: switch to symlink mode over the copied files.
+run_install --symlink --yes --no-verify --allow-non-void >/dev/null 2>&1
+check_rc "$?" 0 "symlink re-install after copy exits 0"
+check_symlink "$HOME/.config/i3/config" "copy->symlink switch creates symlink"
+[[ "$(readlink -- "$HOME/.config/i3/config")" == "$REPO_DIR/i3/.config/i3/config" ]] && { PASS=$((PASS+1)); echo "[PASS] switched symlink targets repo payload"; } || { FAIL=$((FAIL+1)); echo "[FAIL] switched symlink target"; FAILED_TESTS+=("switch symlink target"); }
+NLINK="$(grep -c $'^deployed_link\t' "$STATE" 2>/dev/null || echo 0)"
+[[ "$NLINK" -ge 1 ]] && { PASS=$((PASS+1)); echo "[PASS] manifest records deployed_link rows after switch"; } || { FAIL=$((FAIL+1)); echo "[FAIL] no deployed_link rows ($NLINK)"; FAILED_TESTS+=("deployed_link rows"); }
+# Leg 3: switch back to copy mode over the symlinks.
+run_install --copy --yes --no-verify --allow-non-void >/dev/null 2>&1
+check_rc "$?" 0 "copy re-install after symlink exits 0"
+[[ -f "$HOME/.config/i3/config" && ! -L "$HOME/.config/i3/config" ]] && { PASS=$((PASS+1)); echo "[PASS] symlink->copy switch replaces link with file"; } || { FAIL=$((FAIL+1)); echo "[FAIL] symlink->copy switch"; FAILED_TESTS+=("symlink->copy switch"); }
+[[ -f "$HOME/.zshrc" && ! -L "$HOME/.zshrc" ]] && { PASS=$((PASS+1)); echo "[PASS] .zshrc also switches to a real copy"; } || { FAIL=$((FAIL+1)); echo "[FAIL] .zshrc switch"; FAILED_TESTS+=(".zshrc switch"); }
+HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" >/dev/null 2>&1
+check_rc "$?" 0 "verify passes after switch back to copy mode"
+# Leg 4: full round-trip back to symlink mode.
+run_install --symlink --yes --no-verify --allow-non-void >/dev/null 2>&1
+check_rc "$?" 0 "symlink re-install after copy exits 0 (round-trip)"
+check_symlink "$HOME/.zshrc" "round-trip restores .zshrc symlink"
 finish_case
 
 # ---------------------------------------------------------------
