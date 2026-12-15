@@ -64,6 +64,25 @@ for cmd in i3 i3lock startx dbus-run-session polybar rofi alacritty feh picom zs
     fi
 done
 
+# ---- Audio backend (informational; P3.3) ----
+# Reports which server actually serves the volume keys. The deployed i3
+# config uses "pamixer ... || amixer ...", so every backend works; this
+# section only tells the user what to expect.
+echo
+echo "--- Audio backend ---"
+detect_audio_backend
+if [[ -n "${AUDIO_BACKEND:-}" ]]; then
+    info "backend pinned via AUDIO_BACKEND: $DETECTED_AUDIO_BACKEND"
+else
+    case "$DETECTED_AUDIO_BACKEND" in
+        pipewire)    pass "pipewire running (wpctl) — pamixer keys work via pulse compatibility" ;;
+        pulseaudio)  pass "pulseaudio running (pactl) — pamixer keys work" ;;
+        alsa)        info "plain ALSA detected — i3 volume keys fall back to amixer" ;;
+        none)        info "no audio server detected — i3 volume keys fall back to amixer" ;;
+        *)           info "audio backend unknown — i3 volume keys fall back to amixer" ;;
+    esac
+fi
+
 # ---- 3. Config placement ----
 echo
 echo "--- Config placement ---"

@@ -12,6 +12,9 @@ LOG_FILE="$STATE_DIR/install.log"
 # shellcheck disable=SC2034
 LOCK_FILE="$STATE_DIR/install.lock"
 JOURNAL_FILE="$STATE_DIR/transaction.tsv"
+# Runit roots, overridable for tests (same convention as HOST_SYSFS).
+SV_ROOT="${SV_ROOT:-/etc/sv}"
+SVC_ROOT="${SVC_ROOT:-/var/service}"
 
 if [[ -t 1 ]]; then
     C_RESET='\033[0m'; C_INFO='\033[1;34m'; C_OK='\033[1;32m'
@@ -34,4 +37,34 @@ ensure_state_dir() {
 
 timestamp() {
     date +%Y%m%d_%H%M%S
+}
+
+# ---------- Audio backend detection (P3.3) ----------
+# Best-effort probe for the audio server actually in use, shared by
+# install.sh (report + service messaging) and verify.sh (report).
+# Preference: PipeWire (wpctl), PulseAudio (pactl), plain ALSA
+# (amixer+aplay), else none. The AUDIO_BACKEND env var overrides the
+# probe (same convention as HOST_SYSFS / RIGHT_MODULES in launch.sh):
+# pre-set value wins, so tests and users can pin a backend.
+# shellcheck disable=SC2034
+DETECTED_AUDIO_BACKEND=""     # pipewire|pulseaudio|alsa|none
+detect_audio_backend() {
+    if [[ -n "${AUDIO_BACKEND:-}" ]]; then
+        DETECTED_AUDIO_BACKEND="$AUDIO_BACKEND"
+        return 0
+    fi
+    if command -v wpctl >/dev/null 2>&1 && wpctl status >/dev/null 2>&1; then
+        DETECTED_AUDIO_BACKEND="pipewire"
+        return 0
+    fi
+    if command -v pactl >/dev/null 2>&1 && pactl info >/dev/null 2>&1; then
+        DETECTED_AUDIO_BACKEND="pulseaudio"
+        return 0
+    fi
+    if command -v amixer >/dev/null 2>&1 && command -v aplay >/dev/null 2>&1; then
+        DETECTED_AUDIO_BACKEND="alsa"
+        return 0
+    fi
+    DETECTED_AUDIO_BACKEND="none"
+    return 0
 }

@@ -101,9 +101,11 @@ for_window [class="imv"] floating enable
 for_window [class="zenity"] floating enable
 
 # Hotkeys
-bindsym XF86AudioRaiseVolume exec "pamixer -ui 3"
-bindsym XF86AudioLowerVolume exec "pamixer -ud 3"
-bindsym XF86AudioMute exec "pamixer -t"
+# Volume keys try pamixer first (PipeWire/PulseAudio) and fall back to
+# amixer when no pulse-compatible server is running (plain ALSA hosts).
+bindsym XF86AudioRaiseVolume exec "pamixer -ui 3 || amixer -q sset Master 3%+"
+bindsym XF86AudioLowerVolume exec "pamixer -ud 3 || amixer -q sset Master 3%-"
+bindsym XF86AudioMute exec "pamixer -t || amixer -q sset Master toggle"
 bindsym $mod+Shift+p exec gnome-calculator
 bindsym $mod+l exec "sleep 0.1 && i3lock"
 bindsym $mod+q exec --no-startup-id rofi -show drun

@@ -1536,6 +1536,82 @@ unset HOST_SYSFS NET_IFACE WLAN_IFACE BATTERY_NAME RIGHT_MODULES
 finish_case
 
 # ---------------------------------------------------------------
+echo "== scenario 72: audio backend detection (probe, override, install wiring)"
+new_case 72
+
+# Probe helper: run detect_audio_backend with PATH=$bin only, so host
+# audio tools cannot leak in.
+audio_probe() {
+    local bin="$1" bash_abs
+    bash_abs="$(command -v bash)"
+    mkdir -p "$bin"
+    env -i HOME="$HOME" PATH="$bin" "$bash_abs" -c \
+        "source '$REPO_DIR/lib/common.sh'; detect_audio_backend; printf '%s' \"\$DETECTED_AUDIO_BACKEND\""
+}
+
+# Executable stub with an ABSOLUTE shebang: the probe runs with PATH=$bin
+# only, so "#!/usr/bin/env bash" could not resolve bash itself.
+audio_stub() {  # audio_stub <path> <exit-code>
+    printf '#!%s\nexit %s\n' "$(command -v bash)" "$2" > "$1"
+    chmod +x "$1"
+}
+
+# wpctl present and working -> pipewire
+mkdir -p "$TEST_ROOT/72/wp"
+audio_stub "$TEST_ROOT/72/wp/wpctl" 0
+[[ "$(audio_probe "$TEST_ROOT/72/wp")" == "pipewire" ]] && { PASS=$((PASS+1)); echo "[PASS] wpctl probe -> pipewire"; } || { FAIL=$((FAIL+1)); echo "[FAIL] wpctl probe"; FAILED_TESTS+=("audio wpctl"); }
+
+# pactl present, wpctl absent -> pulseaudio
+mkdir -p "$TEST_ROOT/72/pa"
+audio_stub "$TEST_ROOT/72/pa/pactl" 0
+[[ "$(audio_probe "$TEST_ROOT/72/pa")" == "pulseaudio" ]] && { PASS=$((PASS+1)); echo "[PASS] pactl probe -> pulseaudio"; } || { FAIL=$((FAIL+1)); echo "[FAIL] pactl probe"; FAILED_TESTS+=("audio pactl"); }
+
+# wpctl present but failing (no wireplumber session) -> falls through to pulseaudio
+mkdir -p "$TEST_ROOT/72/wpfail"
+audio_stub "$TEST_ROOT/72/wpfail/wpctl" 1
+audio_stub "$TEST_ROOT/72/wpfail/pactl" 0
+[[ "$(audio_probe "$TEST_ROOT/72/wpfail")" == "pulseaudio" ]] && { PASS=$((PASS+1)); echo "[PASS] failing wpctl falls through to pulseaudio"; } || { FAIL=$((FAIL+1)); echo "[FAIL] wpctl fail-through"; FAILED_TESTS+=("audio wpctl fail"); }
+
+# amixer+aplay only -> alsa; amixer alone -> none (aplay required too)
+mkdir -p "$TEST_ROOT/72/alsa"
+audio_stub "$TEST_ROOT/72/alsa/amixer" 0
+audio_stub "$TEST_ROOT/72/alsa/aplay" 0
+[[ "$(audio_probe "$TEST_ROOT/72/alsa")" == "alsa" ]] && { PASS=$((PASS+1)); echo "[PASS] amixer+aplay probe -> alsa"; } || { FAIL=$((FAIL+1)); echo "[FAIL] alsa probe"; FAILED_TESTS+=("audio alsa"); }
+mkdir -p "$TEST_ROOT/72/amixonly"
+audio_stub "$TEST_ROOT/72/amixonly/amixer" 0
+[[ "$(audio_probe "$TEST_ROOT/72/amixonly")" == "none" ]] && { PASS=$((PASS+1)); echo "[PASS] amixer alone -> none (aplay required)"; } || { FAIL=$((FAIL+1)); echo "[FAIL] amixer-alone probe"; FAILED_TESTS+=("audio amixer only"); }
+
+# no audio tools at all -> none
+[[ "$(audio_probe "$TEST_ROOT/72/empty")" == "none" ]] && { PASS=$((PASS+1)); echo "[PASS] no audio tools -> none"; } || { FAIL=$((FAIL+1)); echo "[FAIL] none probe"; FAILED_TESTS+=("audio none"); }
+
+# AUDIO_BACKEND override wins over probes (host may have pipewire)
+OUT="$(export AUDIO_BACKEND=pulseaudio; run_install --yes --no-verify --allow-non-void 2>&1)"
+[[ "$OUT" == *"Audio backend: pulseaudio"* && "$OUT" == *"PulseAudio detected"* ]] && { PASS=$((PASS+1)); echo "[PASS] AUDIO_BACKEND override drives install report + service message"; } || { FAIL=$((FAIL+1)); echo "[FAIL] AUDIO_BACKEND override wiring"; FAILED_TESTS+=("audio override wiring"); }
+
+OUT="$(export AUDIO_BACKEND=alsa; run_install --yes --no-verify --allow-non-void 2>&1)"
+[[ "$OUT" == *"Audio backend: alsa"* && "$OUT" == *"Plain ALSA detected"* && "$OUT" == *"volume keys fall back to amixer"* ]] && { PASS=$((PASS+1)); echo "[PASS] alsa backend reported with amixer fallback note"; } || { FAIL=$((FAIL+1)); echo "[FAIL] alsa wiring"; FAILED_TESTS+=("audio alsa wiring"); }
+unset AUDIO_BACKEND
+finish_case
+
+# ---------------------------------------------------------------
+echo "== scenario 73: i3 volume keys carry pamixer->amixer fallback; verify.sh reports backend"
+new_case 73
+run_install --yes --no-verify --allow-non-void >/dev/null 2>&1
+CFG="$HOME/.config/i3/config"
+check_grep "$CFG" 'pamixer -ui 3 || amixer -q sset Master 3%+' "raise-volume fallback chain deployed"
+check_grep "$CFG" 'pamixer -ud 3 || amixer -q sset Master 3%-' "lower-volume fallback chain deployed"
+check_grep "$CFG" 'pamixer -t || amixer -q sset Master toggle' "mute fallback chain deployed"
+
+# verify.sh reports the pinned backend (deterministic via override)
+OUT="$(AUDIO_BACKEND=pulseaudio HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
+[[ "$OUT" == *"backend pinned via AUDIO_BACKEND: pulseaudio"* ]] && { PASS=$((PASS+1)); echo "[PASS] verify.sh reports pinned backend"; } || { FAIL=$((FAIL+1)); echo "[FAIL] verify.sh pinned backend"; FAILED_TESTS+=("verify audio report"); }
+
+# without override, verify.sh still emits an audio section (value is host-dependent)
+OUT="$(HOME="$HOME" PATH="$PATH" "$REPO_DIR/verify.sh" 2>&1)"
+[[ "$OUT" == *"--- Audio backend ---"* ]] && { PASS=$((PASS+1)); echo "[PASS] verify.sh audio section present"; } || { FAIL=$((FAIL+1)); echo "[FAIL] verify.sh audio section"; FAILED_TESTS+=("verify audio section"); }
+finish_case
+
+# ---------------------------------------------------------------
 echo
 echo "=================================================="
 echo "  RESULTS: $PASS passed, $FAIL failed"

@@ -1062,8 +1062,21 @@ enable_services() {
         fi
     fi
 
-    # PulseAudio: not enabled system-wide by this installer.
-    info "PulseAudio: not managed by this installer (use pamixer; enable via Void docs if needed)"
+    # Audio: no server is enabled system-wide by this installer; report
+    # what was detected so users know what serves pamixer (or what makes
+    # the i3 volume keys fall back to amixer).
+    case "$DETECTED_AUDIO_BACKEND" in
+        pipewire)
+            info "PipeWire detected — pamixer works via its pulse-compatible interface" ;;
+        pulseaudio)
+            info "PulseAudio detected — enable via Void docs if needed (volume keys use pamixer)" ;;
+        alsa)
+            info "Plain ALSA detected — volume keys fall back to amixer" ;;
+        none)
+            info "No audio server detected — volume keys fall back to amixer" ;;
+        *)
+            info "Audio backend unknown — volume keys fall back to amixer" ;;
+    esac
 }
 
 # ---------- Rollback ----------
@@ -1392,6 +1405,12 @@ main() {
     check_user
     preflight_checks
     select_mode
+
+    # Audio backend detection (P3.3): read-only probe, safe in dry-run.
+    # Consumed by enable_services messaging and the volume-key fallback
+    # in the deployed i3 config (pamixer || amixer).
+    detect_audio_backend
+    info "Audio backend: $DETECTED_AUDIO_BACKEND"
 
     # Hardware detection for --with-hardware / --gpu-driver (read-only,
     # safe in dry-run: it mutates no state).
