@@ -12,6 +12,14 @@ LOG_FILE="$HOME/.cache/polybar.log"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$PID_FILE")"
 
+# Dependency guard: hosts without polybar simply get no bar. i3 runs this
+# via exec_always on every reload, so a missing polybar must degrade
+# silently instead of erroring each time.
+if ! command -v polybar >/dev/null 2>&1; then
+    echo "polybar not installed — skipping bar launch" >&2
+    exit 0
+fi
+
 # pid_is_polybar <pid>: verify the process identity is polybar.
 pid_is_polybar() {
     local pid="$1"
@@ -54,15 +62,73 @@ if [[ -f "$PID_FILE" ]]; then
     rm -f "$PID_FILE"
 fi
 
+# ---------------------------------------------------------------------------
+# Hardware detection
+#
+# config.ini interpolates BATTERY_NAME / ADAPTER_NAME / NET_IFACE /
+# RIGHT_MODULES from the environment (each with a legacy default).
+# Pre-set variables win, so users can override anything from their
+# shell or i3 config. HOST_SYSFS overrides /sys (used by the test suite).
+# ---------------------------------------------------------------------------
+SYSFS="${HOST_SYSFS:-/sys}"
+
+detect_polybar_hardware() {
+    local ps="$SYSFS/class/power_supply" dev
+
+    # Battery device (laptops): first BAT* under power_supply.
+    if [[ -z "${BATTERY_NAME:-}" && -d "$ps" ]]; then
+        for dev in "$ps"/BAT*; do
+            [[ -d "$dev" ]] && { export BATTERY_NAME="${dev##*/}"; break; }
+        done
+    fi
+
+    # Charging adapter: first AC* or ADP* entry.
+    if [[ -z "${ADAPTER_NAME:-}" && -d "$ps" ]]; then
+        for dev in "$ps"/AC* "$ps"/ADP*; do
+            [[ -d "$dev" ]] && { export ADAPTER_NAME="${dev##*/}"; break; }
+        done
+    fi
+
+    # Network interface: prefer the first wireless one, else the first
+    # physical interface. Virtual interfaces (lo, veth*, docker*, virbr*,
+    # br-*, tun*, tap*) are skipped. Legacy WLAN_IFACE is still honoured.
+    if [[ -z "${NET_IFACE:-}" ]]; then
+        local n iface wireless="" first=""
+        for n in "$SYSFS"/class/net/*; do
+            [[ -d "$n" ]] || continue
+            iface="${n##*/}"
+            case "$iface" in
+                lo|veth*|docker*|virbr*|br-*|tun*|tap*) continue ;;
+            esac
+            if [[ -d "$n/wireless" ]]; then
+                wireless="$iface"
+                break
+            fi
+            [[ -n "$first" ]] || first="$iface"
+        done
+        local chosen="${WLAN_IFACE:-${wireless:-$first}}"
+        [[ -n "$chosen" ]] && export NET_IFACE="$chosen"
+    fi
+
+    # Right-side module list: omit modules with nothing to show (a desktop
+    # has no battery; a machine with no physical interface has no network).
+    if [[ -z "${RIGHT_MODULES:-}" ]]; then
+        local right="cpu memory"
+        [[ -n "${BATTERY_NAME:-}" ]] && right+=" battery"
+        [[ -n "${NET_IFACE:-}" ]] && right+=" network"
+        export RIGHT_MODULES="$right"
+    fi
+}
+
+detect_polybar_hardware
+
 # Start Polybar in the background, record the PID, and keep the lock
 # (fd 9) and this script alive until Polybar exits.
 polybar -c "$CONFIG" main >> "$LOG_FILE" 2>&1 &
 pid=$!
 printf '%s\n' "$pid" > "$PID_FILE"
 
-# Clean up the PID file when Polybar exits.
-( wait "$pid"; rm -f "$PID_FILE" ) &
-
-# Hold the lock for the lifetime of the Polybar process.
+# Hold the lock for the lifetime of the Polybar process, then clean up.
 wait "$pid"
+rm -f "$PID_FILE"
 exit 0

@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release:
+    name: verify before release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: bash -n on every shell script
+        run: |
+          set -e
+          fail=0
+          while IFS= read -r -d '' f; do
+            if ! bash -n "$f"; then
+              echo "::error file=$f::syntax error in $f"
+              fail=1
+            fi
+          done < <(find . -name '*.sh' -not -path './.git/*' -print0)
+          exit "$fail"
+
+      - name: shellcheck -S warning
+        run: |
+          set -e
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          fi
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 shellcheck -S warning
+
+      - name: Whitespace check
+        run: |
+          empty="$(git hash-object -t tree /dev/null)"
+          git diff --check "$empty" HEAD
+
+      - name: Mocked test suite
+        run: bash tests/run-tests.sh
+
+      - name: Live-host matrix
+        run: bash tests/live-matrix.sh
+
+      - name: Version surfaces agree with the tag
+        run: |
+          set -e
+          tag="${GITHUB_REF_NAME}"
+          for script in install.sh uninstall.sh verify.sh; do
+            out="$(bash "./$script" --version 2>&1 | head -1)"
+            if [[ "$out" != "$tag" ]]; then
+              echo "::error file=$script::$script --version prints '$out', tag is '$tag'"
+              exit 1
+            fi
+            echo "$script --version == $tag ✓"
+          done

@@ -35,7 +35,7 @@ A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 
 - **Transactional.** Existing user files are backed up before deployment; if anything fails, the transaction rolls back to the backup.
 - **Crash recovery.** An interrupted transaction is detected and can be recovered with `./install.sh --recover`.
 - **Precise ownership.** Only packages installed by the setup (net-new) may be removed; pre-existing packages are never touched.
-- **Reproducibility.** Every deployed file is hashed in a manifest; verification checks packages, executables, config syntax, fonts, hashes and symlink targets.
+- **Reproducibility.** Every deployed file is hashed and its permission mode recorded in a manifest; verification checks packages, executables, config syntax, fonts, hashes, modes and symlink targets.
 - **User files preserved.** User-modified files are never overwritten or removed.
 
 ## Features
@@ -56,7 +56,7 @@ A set of Void Linux packages and dotfiles that produce a minimal, monochrome i3 
 ## Requirements
 
 - Void Linux (the installer targets Void; `--allow-non-void` exists only for development/testing)
-- `bash`, `git`, `sha256sum`, `awk`, `realpath`, `find`
+- `bash`, `git`, `sha256sum`, `awk`, `realpath`, `find`, `stat`
 - `xbps-install` / `xbps-query` for package installation and queries
 - A graphical session is needed for the Polybar runtime check (skipped when `DISPLAY` is unset)
 
@@ -112,6 +112,9 @@ The installer will:
 
 # Also install the audio stack (pipewire, wireplumber)
 ./install.sh --with-audio
+
+# Force the GPU driver family instead of lspci detection
+./install.sh --gpu-driver=nvidia   # intel|amd|nvidia|vmware|virtio|hyperv
 
 # Recover an interrupted transaction
 ./install.sh --recover
@@ -170,7 +173,8 @@ lib/manifest.sh       central XBPS manifest (required / optional / hardware / bu
 lib/validate.sh       strict deploy-path validation (approved HOME prefixes, symlink-target checks)
 lib/state.sh          installation-state manifest + strict schema validation
 lib/journal.sh        write-ahead transaction journal (planned/done records)
-tests/run-tests.sh    43-scenario test suite (temp HOME, mocked xbps/network/i3)
+tests/run-tests.sh    81-scenario test suite (temp HOME, mocked xbps/network/i3/polybar)
+tests/live-matrix.sh  live-host smoke matrix (real binaries, scratch HOMEs)
 i3/.config/i3/config  i3 config
 polybar/.config/polybar/config.ini, launch.sh
 alacritty/.config/alacritty/alacritty.toml
@@ -185,9 +189,12 @@ wallpapers/berserk.png
 - **Write-ahead journal.** Every destructive operation (backup copy, file deploy, service-link creation, package install) is first recorded in the journal (`lib/journal.sh`, `~/.local/state/void-i3-monochrome/transaction.tsv`) with status `planned`, then marked `done` after it completes. Recovery removes only targets still marked `planned`.
 - **Rollback.** SIGINT/SIGTERM traps roll back partial changes. On any failure the transaction is marked `failed` and the recorded backup is restored.
 - **Recovery.** The next run detects an `in-progress` transaction and refuses to continue until you pass `--recover` (or confirm). `--recover` removes partial deploys, restores the recorded backup, removes created service links, and deletes the manifest.
-- **Backups.** Existing files are copied (via `cp -a`) into a unique `~/.dotfiles_backup/<timestamp>/` directory. The original backup dir is preserved across upgrades; `backup_history` records all of them.
-- **Package ownership.** The installer snapshots packages that were already installed. On uninstall, only net-new packages may be removed — and only with explicit consent; pre-existing packages are never touched.
-- **Manifest.** `~/.local/state/void-i3-monochrome/manifest.tsv` holds key rows (`version`, `mode`, `repo_dir`, `version_tag`, `transaction_state`, `backup_dir`, `backup_history`, `optional_requested`, `hardware_requested`, `complete`) and list rows (`pkg_new`, `pkg_preexisted`, `service_link`, `deployed`, `deployed_link`). Every destructive operation validates it strictly first: unknown keys, bad hashes, duplicate paths, or out-of-bounds symlink targets are refused.
+- **Backups.** Existing files are copied (via `cp -a`) into a unique `~/.dotfiles_backup/<timestamp>/` directory. Every copy is verified against its source before the transaction continues — entry types, symlink targets, permission modes, and a sha256 of each file's contents — so a corrupted copy fails the install instead of silently replacing user data. The original backup dir is preserved across upgrades; `backup_history` records all of them.
+- **Package ownership.** The installer snapshots packages that were already installed. Ownership is recorded in the manifest — including on the failure path: a failed install records the full classification (`pkg_new`/`pkg_preexisted`) before rolling back, and retries and upgrades preserve prior ownership, so net-new packages are never re-classified as pre-existing. On uninstall, only net-new packages may be removed — and only with explicit consent; pre-existing packages are never touched.
+- **Hardware detection.** GPU driver family (via `lspci`, precedence nvidia > amd > intel > vmware/virtio/hyperv), battery name and virtualization are detected from the live system and drive `--with-hardware` package selection; `--gpu-driver=KIND` overrides detection. Polybar battery/adapter/interface names are detected at bar start by `launch.sh` and remain env-overridable.
+- **Audio detection.** The audio backend (pipewire / pulseaudio / alsa / none) is probed via `wpctl`, `pactl`, `amixer`+`aplay`; `verify.sh` reports it, and i3 volume binds fall back from pamixer to amixer so plain-ALSA hosts keep working. `AUDIO_BACKEND` pins the probe.
+- **Graceful startup.** Every i3 autostart exec is dependency-guarded (`command -v`); long-running daemons (picom, dunst) check `pgrep` first so restarts never leave duplicates; the wallpaper falls back to a solid black root window (xsetroot) when feh is absent.
+- **Manifest.** `~/.local/state/void-i3-monochrome/manifest.tsv` holds key rows (`version`, `mode`, `repo_dir`, `version_tag`, `transaction_state`, `backup_dir`, `backup_history`, `optional_requested`, `hardware_requested`, `complete`) and list rows (`pkg_new`, `pkg_preexisted`, `service_link`, `deployed`, `deployed_link`). `deployed` rows record the file's path, sha256 and permission mode (the mode field is optional for manifests written before mode tracking). Every destructive operation validates it strictly first: unknown keys, bad hashes, bad modes, duplicate paths, or out-of-bounds symlink targets are refused.
 
 ## Backups in detail
 
@@ -195,6 +202,12 @@ Each backed-up target is recorded in the manifest as a `backup` row
 (`backup<TAB>path`). On uninstall, the most recent backup snapshot for
 each target is restored (per-target, via `backup_history`). Files that
 the user modified after the last install are preserved, never overwritten.
+
+On a re-install or upgrade, a target whose current content hash and
+permission mode still match the previous manifest's record is skipped —
+it is still project-managed and unchanged, so no new backup copy is
+taken (and no empty backup directory is left behind). Directory targets
+are never skipped; they are always re-copied.
 
 ## Safety guarantees
 
@@ -206,16 +219,44 @@ the user modified after the last install are preserved, never overwritten.
 ## Testing
 
 ```bash
-bash tests/run-tests.sh
+bash tests/run-tests.sh    # 81 scenarios / 285 assertions, fully mocked
+bash tests/live-matrix.sh  # live-host smoke matrix, real binaries
 ```
 
-43 scenarios, run with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests.
+The mocked suite runs with a temporary `HOME` and mocked `xbps`, network, `i3`, `polybar` and `fc-match` commands — no real packages are installed during tests. When a real `i3`, `rofi` or `polybar` binary is present on the host, the suite also runs a headless parse check against the deployed configs.
+
+### Coverage matrix
+
+| Category | Scenarios |
+|---|---|
+| CLI surface: `--help`, `--version`, bad args, invalid mode | 1–4 |
+| Dry-run is read-only (state dir, lock, backup, existing manifest) | 5–8, 25 |
+| Fresh install — copy mode (i3, wallpaper, .zshrc, .xinitrc, exec mode) | 9–12, 64 |
+| Fresh install — symlink mode (links, targets, dangling-link verify) | 14, 26, 33 |
+| Mode switching copy ⇄ symlink round-trip | 81 |
+| Upgrade / re-install preserves user data and original backup dir | 29, 57, 61 |
+| Repeat install idempotency | 49, 61 |
+| Backup integrity: verified copies, nested files, symlinks, empty dirs, corruption caught | 13, 42, 44, 52, 60, 62 |
+| Selective restoration: uninstall restores backups, preserves user-modified files | 21, 28, 35, 57, 58 |
+| Interrupted install / recovery: gate, `--recover`, journal-authoritative rollback, SIGINT | 25, 32, 45, 53, 56, 63 |
+| Package rollback: failure path, ownership classification, retry | 24, 50, 59 |
+| Full uninstall: state-managed removal, dry-run, refusal on corrupt manifest | 21, 22, 26, 30, 35, 39 |
+| Hardware adaptability: GPU/battery/virt detection, `--gpu-driver` override, polybar iface/battery/adapter, audio backend | 65–73 |
+| Missing optional deps & graceful degradation: verify on missing pkg, TTY polybar skip, launch.sh without polybar, duplicate-daemon guard | 18, 20, 75, 76 |
+| Usability: i3 startup guards + power keys, font fallbacks, `$term`, distinct rofi binds, `%ifname%` label | 74, 77–79 |
+| Manifest/journal schema strictness: validation, duplicates, field contracts | 15, 16, 30, 34, 37, 38, 45, 47, 48, 51, 54, 55 |
+| Verify behaviour: good env, missing pkg, missing config, user-modified file, retargeted symlink | 17–20, 27, 33, 80 |
+| Fault injection: lock contention, SIGINT mid-install, corrupt journal/manifest, failed verify | 24, 46, 50, 62, 63 |
+
+### Live-host matrix
+
+`tests/live-matrix.sh` complements the mocked suite by exercising the real host binaries against scratch HOMEs: fresh copy and symlink installs (with the real `polybar` runtime check inside `verify.sh`), upgrade `backup_dir` stability, three consecutive idempotent installs, `--recover` for both semantics (installer-created files rolled back; pre-existing user files restored from backup), full uninstall, and the copy→symlink→copy→symlink round-trip. It needs no network and installs no packages (the `xbps-*` stubs satisfy the package phase).
 
 ## Troubleshooting
 
 - **"Not a Void system"** — the installer targets Void Linux; use `--allow-non-void` only for development/testing.
 - **Interrupted install** — run `./install.sh --recover`; it restores the recorded backup and removes partial changes.
-- **Verify fails** — run `./verify.sh` for the detailed check list; usually a missing package, a user-modified config (hash mismatch), or a missing executable.
+- **Verify fails** — run `./verify.sh` for the detailed check list; usually a missing package, a user-modified config (hash or mode mismatch), or a missing executable.
 - **Rollback** — if verification fails, the installer offers rollback; you can also restore a previous backup manually from `~/.dotfiles_backup/<timestamp>/`.
 
 ## Contributing

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  Berserk Monochrome - Post-install verification (v2.2.2)
+#  Berserk Monochrome - Post-install verification (v2.4.0)
 #  Reuses the central XBPS manifest from lib/manifest.sh
 #==========================================================
 set -uo pipefail
@@ -14,6 +14,16 @@ source "$REPO_DIR/lib/manifest.sh"
 source "$REPO_DIR/lib/state.sh"
 # shellcheck source=lib/validate.sh
 source "$REPO_DIR/lib/validate.sh"
+
+VERSION="v2.4.0"
+
+# -v/--version must behave like install.sh/uninstall.sh: print the
+# version and exit, without running a verification.
+for arg in "$@"; do
+    case "$arg" in
+        -v|--version) echo "$VERSION"; exit 0 ;;
+    esac
+done
 
 FAILURES=0
 pass() { printf '[+] %s\n' "$*"; }
@@ -61,6 +71,42 @@ for cmd in i3 i3lock startx dbus-run-session polybar rofi alacritty feh picom zs
         else
             skip "$cmd" "not on PATH"
         fi
+    fi
+done
+
+# ---- Audio backend (informational; P3.3) ----
+# Reports which server actually serves the volume keys. The deployed i3
+# config uses "pamixer ... || amixer ...", so every backend works; this
+# section only tells the user what to expect.
+echo
+echo "--- Audio backend ---"
+detect_audio_backend
+if [[ -n "${AUDIO_BACKEND:-}" ]]; then
+    info "backend pinned via AUDIO_BACKEND: $DETECTED_AUDIO_BACKEND"
+else
+    case "$DETECTED_AUDIO_BACKEND" in
+        pipewire)    pass "pipewire running (wpctl) — pamixer keys work via pulse compatibility" ;;
+        pulseaudio)  pass "pulseaudio running (pactl) — pamixer keys work" ;;
+        alsa)        info "plain ALSA detected — i3 volume keys fall back to amixer" ;;
+        none)        info "no audio server detected — i3 volume keys fall back to amixer" ;;
+        *)           info "audio backend unknown — i3 volume keys fall back to amixer" ;;
+    esac
+fi
+
+# ---- Startup dependencies (informational; P3.4) ----
+# The i3 config guards every exec with "command -v", so missing tools
+# degrade silently instead of erroring on every reload. These are not
+# hard failures — they only tell the user what to expect.
+echo
+echo "--- Startup dependencies ---"
+for cmd in i3-nagbar loginctl xset pgrep; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        pass "$cmd on PATH"
+    else
+        case "$cmd" in
+            loginctl) info "loginctl absent — power keys (Super+Shift+S/X) stay inert (no elogind?)" ;;
+            *)        info "$cmd absent — guarded exec in i3 config skips it" ;;
+        esac
     fi
 done
 
@@ -146,7 +192,14 @@ elif [[ -n "${DISPLAY:-}" ]]; then
     poly_out="$(timeout 2s polybar -c "$HOME/.config/polybar/config.ini" main 2>&1)"
     rc=$?
     if [[ "$rc" -eq 0 || "$rc" -eq 124 ]]; then
-        if echo "$poly_out" | grep -qiE 'error|failed|bad config'; then
+        # Known environmental "Disabling module" reasons, not config
+        # defects: the i3 socket is absent when polybar runs standalone
+        # outside an i3 session, and the battery module has nothing to
+        # report on battery-less hosts (launch.sh omits it at runtime).
+        if echo "$poly_out" \
+            | grep -vi "could not find i3 socket" \
+            | grep -vi "no suitable way to get current charge state" \
+            | grep -qiE 'error|failed|bad config'; then
             fail "polybar config failed (exit $rc, output mentions error)"
         else
             pass "polybar config loads"
@@ -190,16 +243,21 @@ if [[ -f "$STATE_FILE" ]]; then
     else
         fail "installation not marked complete (state: $ts)"
     fi
-    # integrity: deployed files hash-match
+    # integrity: deployed files hash- and mode-match the manifest
     bad=0
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
         path="$(printf '%s' "$line" | cut -f1)"
         target="$(printf '%s' "$line" | cut -f2)"
         hash="$(printf '%s' "$line" | cut -f3)"
+        mode="$(printf '%s' "$line" | cut -f4)"
         [[ -z "$path" ]] && continue
         if [[ -L "$path" ]]; then
             rt="$(readlink -- "$path")"
+            if [[ -n "$target" && "$rt" != "$target" ]]; then
+                fail "symlink retargeted: $path -> $rt (manifest: $target)"
+                bad=$((bad+1))
+            fi
             if [[ ! -e "$path" ]]; then
                 fail "dangling symlink: $path -> $rt"
                 bad=$((bad+1))
@@ -219,13 +277,16 @@ if [[ -f "$STATE_FILE" ]]; then
             elif [[ "$cur" != "$hash" ]]; then
                 fail "hash mismatch: $path (user-modified?)"
                 bad=$((bad+1))
+            elif [[ -n "$mode" && "$(file_mode "$path")" != "$mode" ]]; then
+                fail "mode mismatch: $path (user-chmod?)"
+                bad=$((bad+1))
             fi
         else
             fail "deployed file missing: $path"
             bad=$((bad+1))
         fi
     done < <(state_deployed_list)
-    [[ "$bad" -eq 0 ]] && pass "all deployed files hash-match"
+    [[ "$bad" -eq 0 ]] && pass "all deployed files match manifest"
 
     # backup dir validity
     bd="$(state_backup_dir 2>/dev/null || true)"

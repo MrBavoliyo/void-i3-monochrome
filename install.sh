@@ -17,12 +17,13 @@ source "$REPO_DIR/lib/validate.sh"
 # shellcheck source=lib/journal.sh
 source "$REPO_DIR/lib/journal.sh"
 
-VERSION="v2.2.2"
+VERSION="v2.4.0"
 MODE=""
 YES=false
 WITH_OPTIONAL=false
 WITH_HARDWARE=false
 WITH_AUDIO=false
+GPU_DRIVER_OVERRIDE=""
 NO_VERIFY=false
 ALLOW_NON_VOID=false
 RECOVER=false
@@ -34,7 +35,19 @@ BACKED_UP_PATHS=()          # relative paths backed up this run
 CREATED_SERVICE_LINKS=()    # links created this run
 BACKUP_DIR=""
 PREV_NEW_PACKAGES=()          # packages owned as net-new in the previous complete install
+
+# Hardware detection results (populated by detect_hardware)
+DETECTED_BATTERY=false        # true when a BAT* power supply exists
+DETECTED_BATTERY_DEV=""       # first battery device name (e.g. BAT0)
+DETECTED_VIRT=""              # virtualization type (systemd-detect-virt/DMI); "" = bare metal
+DETECTED_GPU_KIND=""          # intel|amd|nvidia|vmware|virtio|hyperv|unknown|"" (undetected)
+HARDWARE_PACKAGES=()          # resolved hardware package list (filled by resolve_hardware_packages)
 PREV_PREEXISTING_PACKAGES=() # packages owned as pre-existing in the previous complete install
+# Previous manifest's deployed-file fingerprints, captured by
+# begin_transaction BEFORE it wipes STATE_FILE, so backup_existing can
+# skip re-backing-up files that are already project-managed and unchanged.
+declare -A PREV_DEPLOYED_HASHES  # path -> sha256 recorded at last write_state
+declare -A PREV_DEPLOYED_MODES   # path -> mode recorded at last write_state ("" = legacy row)
 
 # ---------- Logging ----------
 do_log() {
@@ -55,8 +68,11 @@ Options:
   --yes, -y           Non-interactive (accept defaults)
   --dry-run, -n       Print what would happen; change nothing
   --with-optional     Also install optional extras (zathura, fastfetch, ...)
-  --with-hardware     Also install hardware-specific packages (Intel/libinput)
+  --with-hardware     Also install hardware-specific packages (GPU driver
+                      auto-detected via lspci; see --gpu-driver)
   --with-audio        Also install the audio stack (pipewire, wireplumber)
+  --gpu-driver=KIND   Force the GPU driver family instead of detection:
+                      intel | amd | nvidia | vmware | virtio | hyperv
   --no-verify         Skip the post-install verification step
   --recover           Recover an interrupted transaction before installing
   --version, -v       Print the script version and exit
@@ -82,6 +98,7 @@ for arg in "$@"; do
         --with-optional) WITH_OPTIONAL=true ;;
         --with-hardware) WITH_HARDWARE=true ;;
         --with-audio) WITH_AUDIO=true ;;
+        --gpu-driver=*) GPU_DRIVER_OVERRIDE="${arg#*=}" ;;
         --no-verify)  NO_VERIFY=true ;;
         --recover)    RECOVER=true ;;
         --allow-non-void) ALLOW_NON_VOID=true ;;
@@ -93,6 +110,13 @@ done
 
 if [[ -n "$MODE" && "$MODE" != "copy" && "$MODE" != "symlink" ]]; then
     die "Invalid mode: $MODE (expected copy or symlink)"
+fi
+
+if [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+    case "$GPU_DRIVER_OVERRIDE" in
+        intel|amd|nvidia|vmware|virtio|hyperv) : ;;
+        *) die "Invalid --gpu-driver: $GPU_DRIVER_OVERRIDE (expected intel|amd|nvidia|vmware|virtio|hyperv)" ;;
+    esac
 fi
 
 do_log
@@ -198,6 +222,100 @@ preflight_checks() {
         die "Only ${free_gb}GB free on $HOME — need at least 2GB for backups and deployments"
     fi
     success "Disk space OK on $HOME (${free_gb}GB free)"
+}
+
+# ---------- Hardware detection (P3.1) ----------
+# All detection is best-effort: a missing tool or sysfs node leaves the
+# result empty instead of failing the install. HOST_SYSFS overrides the
+# sysfs root (used by the test suite); it defaults to /sys.
+
+# Sets DETECTED_BATTERY/DETECTED_BATTERY_DEV from the first BAT* device
+# under /sys/class/power_supply. Returns 0 when a battery exists.
+detect_battery() {
+    DETECTED_BATTERY=false
+    DETECTED_BATTERY_DEV=""
+    local dev
+    for dev in "${HOST_SYSFS:-/sys}"/class/power_supply/BAT*; do
+        [[ -d "$dev" ]] || continue
+        DETECTED_BATTERY=true
+        DETECTED_BATTERY_DEV="${dev##*/}"
+        return 0
+    done
+    return 1
+}
+
+# Virtualization: systemd-detect-virt when available, DMI product_name as
+# fallback. Sets DETECTED_VIRT to a label, or leaves it "" for bare metal.
+detect_virtualization() {
+    DETECTED_VIRT=""
+    if command -v systemd-detect-virt >/dev/null 2>&1; then
+        local out rc=0
+        out="$(systemd-detect-virt 2>/dev/null)" || rc=$?
+        if [[ "$rc" -eq 0 && -n "$out" && "$out" != "none" ]]; then
+            DETECTED_VIRT="$out"
+            return 0
+        fi
+    fi
+    local dmi="${HOST_SYSFS:-/sys}/class/dmi/id/product_name"
+    if [[ -r "$dmi" ]]; then
+        local name
+        name="$(head -n1 -- "$dmi" 2>/dev/null | tr -d '\n' || true)"
+        if [[ "$name" =~ Virtual|VMware|KVM|QEMU|Bochs|Xen|HVM ]]; then
+            DETECTED_VIRT="$name"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# GPU vendor via lspci display-controller entries. Sets DETECTED_GPU_KIND
+# to intel|amd|nvidia|vmware|virtio|hyperv|unknown, or "" when lspci is
+# absent or finds no display controller. On multi-GPU hosts the discrete
+# vendor wins (check order: nvidia, amd, intel).
+detect_gpu() {
+    DETECTED_GPU_KIND=""
+    command -v lspci >/dev/null 2>&1 || return 1
+    local out
+    out="$(lspci -nn 2>/dev/null)" || return 1
+    [[ -n "$out" ]] || return 1
+    local lower
+    lower="$(printf '%s\n' "$out" \
+        | grep -iE '(VGA compatible controller|3D controller|Display controller|SVGA)' \
+        | tr '[:upper:]' '[:lower:]')" || true
+    [[ -n "$lower" ]] || return 1
+    case "$lower" in
+        *nvidia*)                            DETECTED_GPU_KIND="nvidia" ;;
+        *amd/ati*|*"advanced micro devices"*|*radeon*)
+                                             DETECTED_GPU_KIND="amd" ;;
+        *intel*)                             DETECTED_GPU_KIND="intel" ;;
+        *vmware*)                            DETECTED_GPU_KIND="vmware" ;;
+        *virtio*|*"red hat"*|*qemu*)         DETECTED_GPU_KIND="virtio" ;;
+        *microsoft*|*hyperv*)                DETECTED_GPU_KIND="hyperv" ;;
+        *)                                   DETECTED_GPU_KIND="unknown" ;;
+    esac
+    return 0
+}
+
+# Resolve the hardware package list from detection results (or the
+# --gpu-driver override). Unknown/virtio/hyperv GPUs need no extra package:
+# kernel modesetting plus mesa-dri covers them.
+resolve_hardware_packages() {
+    HARDWARE_PACKAGES=()
+    case "$DETECTED_GPU_KIND" in
+        intel)  HARDWARE_PACKAGES+=(xf86-video-intel) ;;
+        amd)    HARDWARE_PACKAGES+=(xf86-video-amdgpu xf86-video-ati) ;;
+        nvidia) HARDWARE_PACKAGES+=(nvidia) ;;
+        vmware) HARDWARE_PACKAGES+=(xf86-video-vmware) ;;
+        *)      : ;;
+    esac
+}
+
+# Run all detection and report what was found. Best-effort throughout.
+detect_hardware() {
+    detect_battery || true
+    detect_virtualization || true
+    detect_gpu || true
+    info "Hardware detection -> battery: $( [[ "$DETECTED_BATTERY" == true ]] && echo "$DETECTED_BATTERY_DEV" || echo none ) | virtualization: ${DETECTED_VIRT:-none} | gpu: ${DETECTED_GPU_KIND:-undetected}"
 }
 
 acquire_lock() {
@@ -409,7 +527,11 @@ recover_interrupted_transaction() {
     # Do not delete the journal or manifest until recovery is verified.
     # They remain as evidence for manual inspection if needed.
     success "Recovery complete — restored $restored, removed $removed, skipped $skipped."
-    warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE backup=$BACKUP_DIR"
+    if [[ -n "$BACKUP_DIR" ]]; then
+        warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE backup=$BACKUP_DIR"
+    else
+        warn "Transaction evidence preserved: journal=$JOURNAL_FILE manifest=$STATE_FILE"
+    fi
     return 0
 }
 
@@ -420,8 +542,11 @@ package_list() {
     if $WITH_OPTIONAL; then
         while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(packages_for optional)"
     fi
-    if $WITH_HARDWARE; then
-        while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(packages_for hardware)"
+    if $WITH_HARDWARE || [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+        local pkg
+        for pkg in "${HARDWARE_PACKAGES[@]}"; do
+            [[ -n "$pkg" ]] && list+=("$pkg")
+        done
     fi
     if $WITH_AUDIO; then
         while IFS= read -r pkg; do [[ -n "$pkg" ]] && list+=("$pkg"); done <<< "$(audio_packages)"
@@ -494,11 +619,18 @@ unique_backup_dir() {
     printf '%s\n' "$dir"
 }
 
-# Print a deterministic, content-structural signature of a directory tree.
-# Captures entry types and symlink targets (not file contents).
+# Print a deterministic, content-verified signature of a directory tree:
+# entry types, symlink targets, permission modes, and — for regular files —
+# a sha256 of their contents. Two trees with equal signatures are identical
+# down to their bytes. (The old type/target-only signature accepted a
+# structurally complete but content-corrupted backup copy — F6.)
 tree_signature() {
     local dir="$1"
-    (cd "$dir" 2>/dev/null && find . -mindepth 1 -printf '%P\t%y\t%l\n' | sort)
+    (
+        cd -- "$dir" 2>/dev/null || exit 1
+        find . -mindepth 1 -printf '%P\t%y\t%l\t%m\n' | sort
+        find . -mindepth 1 -type f -exec sha256sum -- {} + | sort
+    )
 }
 
 # Verify that a backup copy preserves the source: type, symlink target,
@@ -534,28 +666,38 @@ backup_existing() {
     for t in "$@"; do
         [[ -n "$t" ]] || continue
         [[ -e "$t" || -L "$t" ]] || continue
-        # skip if this target is already recorded as project-managed and unchanged
-        local recorded_hash=""
-        if [[ -f "$STATE_FILE" ]]; then
-            local line
-            line="$(awk -F'\t' -v p="$t" '$1=="deployed" && $2==p {print $3; exit}' "$STATE_FILE" 2>/dev/null)"
-            [[ -n "$line" ]] && recorded_hash="$line"
-        fi
+        # skip if this target is already recorded as project-managed and
+        # unchanged. The previous manifest's rows were captured by
+        # begin_transaction BEFORE it wiped STATE_FILE, so the comparison
+        # survives re-runs. Directory targets are never skipped (the
+        # manifest records only files), so they are always re-copied.
+        local recorded_hash="${PREV_DEPLOYED_HASHES[$t]:-}"
         if [[ -n "$recorded_hash" ]] && [[ -f "$t" && ! -L "$t" ]]; then
-            local cur
+            local cur cur_mode
             cur="$(hash_file "$t")"
             if [[ "$cur" == "$recorded_hash" ]]; then
-                info "skip backup (already project-managed and unchanged): ${t#"$HOME"/}"
-                continue
+                # Empty recorded mode = legacy 3-field row: content-only
+                # comparison. Otherwise a mode change counts as user drift.
+                cur_mode="$(file_mode "$t")"
+                if [[ -z "${PREV_DEPLOYED_MODES[$t]:-}" || "$cur_mode" == "${PREV_DEPLOYED_MODES[$t]}" ]]; then
+                    info "skip backup (already project-managed and unchanged): ${t#"$HOME"/}"
+                    continue
+                fi
             fi
         fi
         targets+=("$t")
     done
 
     if [[ ${#targets[@]} -eq 0 ]]; then
-        info "Nothing to back up (existing targets are project-managed)"
+        info "Nothing to back up (existing targets are project-managed and unchanged)"
+        # main pre-created BACKUP_DIR; remove it when nothing was backed up
+        # so re-runs do not accumulate empty backup directories.
+        if [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]]; then
+            rmdir -- "$BACKUP_DIR" 2>/dev/null && BACKUP_DIR="" || true
+        fi
         return 0
     fi
+    info "Backing up ${#targets[@]} existing item(s) to $BACKUP_DIR"
     if $DRY_RUN; then
         for t in "${targets[@]}"; do log_dry "backup ${t#"$HOME"/}"; done
         return 0
@@ -602,6 +744,20 @@ deploy_mapping() {
     printf '%s\t%s\n' "$REPO_DIR/wallpapers" "$HOME/wallpapers"
 }
 
+# Existing backup targets: every deploy_mapping destination that exists
+# (or is a symlink), plus the two top-level dotfiles. Emits one
+# destination per line; callers read it into their own arrays.
+existing_backup_targets() {
+    local dst
+    while IFS=$'\t' read -r _ dst; do
+        [[ -n "$dst" ]] || continue
+        if [[ -e "$dst" || -L "$dst" ]]; then printf '%s\n' "$dst"; fi
+    done < <(deploy_mapping)
+    for dst in "$HOME/.zshrc" "$HOME/.xinitrc"; do
+        if [[ -e "$dst" || -L "$dst" ]]; then printf '%s\n' "$dst"; fi
+    done
+}
+
 # Resolve the actual payload subdirectory inside a payload item.
 resolve_src_inner() {
     local item="$1"
@@ -623,7 +779,11 @@ deploy_copy_tree() {
     while IFS= read -r -d '' f; do
         local rel="${f#"$src"/}"
         local out="$dst/$rel"
-        if ! validate_deploy_path "$out" >/dev/null 2>&1; then
+        # allow-external-symlink: a mode switch from symlink mode leaves a
+        # project symlink here; copy mode replaces it with a real copy
+        # (the rm -f below), so the link must not fail validation. Parent
+        # components are still walked by the validator.
+        if ! validate_deploy_path "$out" allow-external-symlink >/dev/null 2>&1; then
             error "file rejected by validation: $out"
             return 1
         fi
@@ -642,6 +802,11 @@ deploy_copy_tree() {
         local dexisted dtype dtarget
         read -r dexisted dtype dtarget < <(journal_capture_original_state "$out")
         journal_add deploy "$out" planned "$dexisted" "$dtype" "$dtarget" ""
+        # Mode switch symlink->copy: replace an existing symlink with a
+        # real copy. cp -a would otherwise write through the link back
+        # into the repo, leaving the symlink in place. The journal
+        # already recorded the original link, so rollback restores it.
+        [[ -L "$out" ]] && rm -f -- "$out"
         if ! cp -a "$f" "$out"; then
             error "deploy copy failed: $f -> $out"
             return 1
@@ -744,17 +909,32 @@ deploy_zsh() {
     [[ -f "$zsh_src" ]] || { warn "zsh payload missing: $zsh_src"; return 0; }
     # Never follow a pre-existing symlink at an exact-file target.
     if [[ -L "$zsh_dst" ]]; then
-        local rt
+        local rt existed otype otarget
         rt="$(readlink -- "$zsh_dst" 2>/dev/null || true)"
         if [[ "$rt" == "$zsh_src" ]]; then
-            # already deployed as a symlink to the repo payload (idempotent)
-            # Still register it as project-managed so ownership survives.
-            info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
-            local existed otype otarget
             read -r existed otype otarget < <(journal_capture_original_state "$zsh_dst")
-            journal_add deploy "$zsh_dst" "done" "$existed" "$otype" "$otarget" ""
+            if [[ "$MODE" == "symlink" ]]; then
+                # already deployed as a symlink to the repo payload (idempotent)
+                # Still register it as project-managed so ownership survives.
+                info "$HOME/.zshrc already a symlink to the repo payload (idempotent)"
+                journal_add deploy "$zsh_dst" "done" "$existed" "$otype" "$otarget" ""
+                DEPLOYED_PATHS+=("$zsh_dst")
+                DEPLOYED_LINK_TARGETS+=("$zsh_src")
+                return 0
+            fi
+            # Mode switch symlink->copy: replace the project symlink with a
+            # real copy. The journal already recorded the original link, so
+            # rollback can restore it.
+            rm -f -- "$zsh_dst"
+            if ! cp -a "$zsh_src" "$zsh_dst"; then
+                error "failed to copy $zsh_src -> $zsh_dst (mode switch)"
+                return 1
+            fi
+            journal_add deploy "$zsh_dst" planned "$existed" "$otype" "$otarget" ""
+            journal_mark_done deploy "$zsh_dst"
             DEPLOYED_PATHS+=("$zsh_dst")
-            DEPLOYED_LINK_TARGETS+=("$zsh_src")
+            DEPLOYED_LINK_TARGETS+=("")
+            success "deployed $zsh_dst (copy)"
             return 0
         fi
         error "refusing to overwrite existing symlink at $zsh_dst (target: $rt)"
@@ -906,8 +1086,21 @@ enable_services() {
         fi
     fi
 
-    # PulseAudio: not enabled system-wide by this installer.
-    info "PulseAudio: not managed by this installer (use pamixer; enable via Void docs if needed)"
+    # Audio: no server is enabled system-wide by this installer; report
+    # what was detected so users know what serves pamixer (or what makes
+    # the i3 volume keys fall back to amixer).
+    case "$DETECTED_AUDIO_BACKEND" in
+        pipewire)
+            info "PipeWire detected — pamixer works via its pulse-compatible interface" ;;
+        pulseaudio)
+            info "PulseAudio detected — enable via Void docs if needed (volume keys use pamixer)" ;;
+        alsa)
+            info "Plain ALSA detected — volume keys fall back to amixer" ;;
+        none)
+            info "No audio server detected — volume keys fall back to amixer" ;;
+        *)
+            info "Audio backend unknown — volume keys fall back to amixer" ;;
+    esac
 }
 
 # ---------- Rollback ----------
@@ -988,6 +1181,28 @@ rollback() {
             fi
         fi
     done
+    # Record package ownership on the failure path, too: without this the
+    # net-new packages stay installed while the manifest is reset by the
+    # next run, and a retry re-classifies them as pre-existing — a
+    # permanent ownership leak. The full classification (pre-existing AND
+    # net-new) is written so the failed manifest is a complete ownership
+    # record for inspection/recovery. Rows are idempotent (state_add_row
+    # collapses exact duplicates), so re-adding after a later successful
+    # run is safe. Skipped when the pre-existing snapshot was never taken
+    # (signal before main reached it).
+    if [[ -n "${PREEXISTING_PACKAGES[*]+set}" ]]; then
+        ensure_state_dir
+        local pkg
+        local -a rollback_pkgs=()
+        mapfile -t rollback_pkgs < <(package_list)
+        for pkg in "${rollback_pkgs[@]}"; do
+            if [[ " ${PREEXISTING_PACKAGES[*]} " == *" $pkg "* ]]; then
+                state_add_row "pkg_preexisted"$'\t'"$pkg"
+            elif package_installed "$pkg"; then
+                state_add_row "pkg_new"$'\t'"$pkg"
+            fi
+        done
+    fi
     # mark the transaction failed; keep the manifest for inspection/recovery
     ensure_state_dir
     if [[ -f "$STATE_FILE" ]]; then
@@ -995,13 +1210,29 @@ rollback() {
         state_set transaction_state failed
         state_set complete no
     fi
-    warn "Rollback complete. Original backups preserved under $BACKUP_DIR"
+    if [[ -n "$BACKUP_DIR" ]]; then
+        warn "Rollback complete. Original backups preserved under $BACKUP_DIR"
+    else
+        warn "Rollback complete."
+    fi
 }
 
 handle_signal() {
     local sig="$1"
+    if [[ -n "${SIGNAL_HANDLED:-}" ]]; then
+        # Second signal (e.g. a second Ctrl-C): stop waiting and exit now;
+        # the first rollback already finished or was interrupted by us.
+        exit 130
+    fi
+    SIGNAL_HANDLED=1
+    if $DRY_RUN; then
+        warn "Interrupted ($sig) — dry run, nothing to roll back."
+        exit 130
+    fi
     warn "Interrupted ($sig) — rolling back ..."
-    $DRY_RUN || rollback 2>/dev/null || true
+    # Do not swallow rollback's stderr: its diagnostics are the only record
+    # of what was restored on an interrupted run.
+    rollback || warn "rollback reported errors (see above)"
     exit 130
 }
 trap 'handle_signal INT' INT
@@ -1059,15 +1290,28 @@ print_first_steps() {
 begin_transaction() {
     ensure_state_dir
     journal_init
-    # Preserve prior backup ownership across the wipe (upgrades).
-    if [[ -f "$STATE_FILE" ]] && [[ "$(state_transaction_state 2>/dev/null || true)" == "complete" ]]; then
+    # Preserve prior backup ownership and package ownership across the wipe
+    # (upgrades AND retries after a failure: a failed or in-progress manifest
+    # still records what this project installed, so a retry must not
+    # re-classify its packages as pre-existing).
+    if [[ -f "$STATE_FILE" ]]; then
         PREV_BACKUP_DIR="$(state_backup_dir 2>/dev/null || true)"
         PREV_BACKUP_HISTORY="$(state_backup_history 2>/dev/null || true)"
         # capture previous package ownership so it survives upgrades
+        local line d_path d_hash d_mode
         while IFS= read -r line; do
             case "$line" in
                 pkg_new$'	'*) PREV_NEW_PACKAGES+=("${line#*$'	'}") ;;
                 pkg_preexisted$'	'*) PREV_PREEXISTING_PACKAGES+=("${line#*$'	'}") ;;
+                deployed$'	'*)
+                    # Capture deployed-file fingerprints before the wipe so
+                    # backup_existing can skip unchanged managed files.
+                    # Legacy 3-field rows leave d_mode empty (content-only compare).
+                    d_path="${line#deployed$'	'}"
+                    IFS=$'	' read -r d_path d_hash d_mode <<< "$d_path"
+                    PREV_DEPLOYED_HASHES["$d_path"]="${d_hash:-}"
+                    PREV_DEPLOYED_MODES["$d_path"]="${d_mode:-}"
+                    ;;
             esac
         done < "$STATE_FILE"
     else
@@ -1075,6 +1319,8 @@ begin_transaction() {
         PREV_BACKUP_HISTORY=""
         PREV_NEW_PACKAGES=()
         PREV_PREEXISTING_PACKAGES=()
+        PREV_DEPLOYED_HASHES=()
+        PREV_DEPLOYED_MODES=()
     fi
     rm -f "$STATE_FILE"
     state_set version 2
@@ -1160,7 +1406,7 @@ write_state() {
             state_add_deployed_link "$path" "$target" "$hash"
         else
             if [[ -f "$path" && ! -L "$path" ]]; then
-                state_add_deployed_copy "$path" "$(hash_file "$path")"
+                state_add_deployed_copy "$path" "$(hash_file "$path")" "$(file_mode "$path")"
             fi
         fi
     done
@@ -1183,6 +1429,28 @@ main() {
     check_user
     preflight_checks
     select_mode
+
+    # Audio backend detection (P3.3): read-only probe, safe in dry-run.
+    # Consumed by enable_services messaging and the volume-key fallback
+    # in the deployed i3 config (pamixer || amixer).
+    detect_audio_backend
+    info "Audio backend: $DETECTED_AUDIO_BACKEND"
+
+    # Hardware detection for --with-hardware / --gpu-driver (read-only,
+    # safe in dry-run: it mutates no state).
+    if $WITH_HARDWARE || [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+        if [[ -n "$GPU_DRIVER_OVERRIDE" ]]; then
+            DETECTED_GPU_KIND="$GPU_DRIVER_OVERRIDE"
+            info "GPU driver overridden via --gpu-driver: $DETECTED_GPU_KIND"
+        else
+            detect_hardware
+        fi
+        resolve_hardware_packages
+        if [[ ${#HARDWARE_PACKAGES[@]} -eq 0 ]]; then
+            warn "No GPU driver packages resolved (gpu: ${DETECTED_GPU_KIND:-undetected}) — nothing extra to install. Override with --gpu-driver=KIND."
+        fi
+    fi
+
     acquire_lock
 
     # recovery gate (read-only in dry-run: warn but do not mutate)
@@ -1207,9 +1475,7 @@ main() {
         info "Dry-run — showing execution plan (nothing will be changed):"
         install_packages
         local to_backup=() t
-        while IFS=$'\t' read -r _ dst; do [[ -e "$dst" || -L "$dst" ]] && to_backup+=("$dst"); done < <(deploy_mapping)
-        [[ -e "$HOME/.zshrc" || -L "$HOME/.zshrc" ]] && to_backup+=("$HOME/.zshrc")
-        [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]] && to_backup+=("$HOME/.xinitrc")
+        while IFS= read -r t; do to_backup+=("$t"); done < <(existing_backup_targets)
         if [[ ${#to_backup[@]} -gt 0 ]]; then
             log_dry "back up ${#to_backup[@]} existing item(s): ${to_backup[*]}"
         fi
@@ -1233,13 +1499,10 @@ main() {
 
     # backup existing user configs (only those not already managed and unchanged)
     local to_backup=() t
-    while IFS=$'\t' read -r _ dst; do [[ -e "$dst" || -L "$dst" ]] && to_backup+=("$dst"); done < <(deploy_mapping)
-    [[ -e "$HOME/.zshrc" || -L "$HOME/.zshrc" ]] && to_backup+=("$HOME/.zshrc")
-    [[ -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]] && to_backup+=("$HOME/.xinitrc")
+    while IFS= read -r t; do to_backup+=("$t"); done < <(existing_backup_targets)
 
     if [[ ${#to_backup[@]} -gt 0 ]]; then
         BACKUP_DIR="$(unique_backup_dir)"
-        info "Backing up ${#to_backup[@]} existing item(s) to $BACKUP_DIR"
         backup_existing "${to_backup[@]}" || { FAILED+=("backup"); }
     else
         info "No existing configs to back up"
@@ -1262,11 +1525,11 @@ main() {
 
     # persist state atomically, then mark complete
     write_state
-    chmod +x "$HOME/.config/polybar/launch.sh" 2>/dev/null || true
+    # No chmod for launch.sh here: deploy_copy_tree uses cp -a, which
+    # preserves the payload's 755 mode. A chmod +x with 2>/dev/null || true
+    # used to live here and silently hid missing-file bugs.
 
     success "Setup complete."
-    # polybar launch script already exists; no need to chmod silently.
-    # (The 2>/dev/null || true was hiding a missing-file bug).
     cache_clean_prompt
     print_first_steps
     info "Log out and log back in (or run 'exec i3') to start the new session."
