@@ -219,7 +219,7 @@ are never skipped; they are always re-copied.
 ## Testing
 
 ```bash
-bash tests/run-tests.sh    # 81 scenarios / 285 assertions, fully mocked
+bash tests/run-tests.sh    # 81 scenarios / 285 assertions (286 with real polybar present), fully mocked
 bash tests/live-matrix.sh  # live-host smoke matrix, real binaries
 ```
 

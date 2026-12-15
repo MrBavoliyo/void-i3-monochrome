@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #==========================================================
-#  80-scenario test suite — temp HOME, mocked commands
+#  81-scenario test suite — temp HOME, mocked commands
 #  Run: ./tests/run-tests.sh
 #==========================================================
 set -uo pipefail
